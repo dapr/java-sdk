@@ -26,6 +26,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
@@ -424,11 +425,25 @@ class ActorManager<T extends AbstractActor> {
             actor.rollback(false);
             return throwable;
           })
-          .then(actor.onPreActorMethodInternal(context))
-          .then((Mono<Object>) func.apply(actor))
-          .switchIfEmpty(actor.onPostActorMethodInternal(context, this.checkLive(active)))
-          .flatMap(r -> actor.onPostActorMethodInternal(context, this.checkLive(active)).thenReturn(r))
-          .map(o -> (R) o);
+          .then(Mono.defer(() -> {
+            AtomicBoolean callStarted = new AtomicBoolean();
+            AtomicBoolean callCompleted = new AtomicBoolean();
+            Runnable completeCall = () -> {
+              if (callStarted.get() && callCompleted.compareAndSet(false, true)) {
+                actor.completeActorMethodCall();
+              }
+            };
+            return actor.onPreActorMethodInternal(context)
+                .then(Mono.fromRunnable(() -> callStarted.set(true)))
+                .then((Mono<Object>) func.apply(actor))
+                .switchIfEmpty(actor.onPostActorMethodInternal(context, this.checkLive(active)))
+                .flatMap(r -> actor.onPostActorMethodInternal(context, this.checkLive(active)).thenReturn(r))
+                .map(o -> (R) o)
+                .doOnSuccess(result -> completeCall.run())
+                .doFinally(signal -> {
+                  completeCall.run();
+                });
+          }));
     } catch (Exception e) {
       return Mono.error(e);
     }
