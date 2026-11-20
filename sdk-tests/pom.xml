@@ -270,6 +270,12 @@
                     <include name="io/dapr/it/api/ApiIT$*.class"/>
                     <include name="io/dapr/it/secrets/SecretsClientIT.class"/>
                     <include name="io/dapr/it/secrets/SecretsClientIT$*.class"/>
+                    <include name="io/dapr/it/state/GRPCStateClientIT.class"/>
+                    <include name="io/dapr/it/state/GRPCStateClientIT$*.class"/>
+                    <include name="io/dapr/it/state/AbstractStateClientIT.class"/>
+                    <include name="io/dapr/it/state/AbstractStateClientIT$*.class"/>
+                    <include name="io/dapr/it/configuration/ConfigurationClientIT.class"/>
+                    <include name="io/dapr/it/configuration/ConfigurationClientIT$*.class"/>
                     <include name="io/dapr/it/testcontainers/secrets/DaprSecretsIT.class"/>
                     <include name="io/dapr/it/testcontainers/secrets/DaprSecretsIT$*.class"/>
                     <include name="io/dapr/it/methodinvoke/http/MethodInvokeIT*.class"/>

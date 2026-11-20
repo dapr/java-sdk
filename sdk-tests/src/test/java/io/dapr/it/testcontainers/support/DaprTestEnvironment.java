@@ -36,6 +36,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -55,8 +56,7 @@ public final class DaprTestEnvironment implements Startable {
   private final DaprSchedulerContainer scheduler;
   private final GenericContainer<?> app;
   private final DaprContainer dapr;
-  private GenericContainer<?> prerequisite;
-  private String prerequisiteAlias;
+  private final Map<String, GenericContainer<?>> prerequisites = new LinkedHashMap<>();
   private boolean started;
   private final StringBuffer appOutput = new StringBuffer();
   private final StringBuffer daprOutput = new StringBuffer();
@@ -116,23 +116,29 @@ public final class DaprTestEnvironment implements Startable {
   }
 
   /**
-   * Adds one unstarted backing service and explicit sidecar components before startup.
+   * Adds an unstarted backing service and explicit sidecar components before startup.
    * @param container Backing service owned by this environment.
    * @param alias Stable private network alias.
    * @param components Components using private network addresses.
    * @return this environment.
    */
   public DaprTestEnvironment withPrerequisite(GenericContainer<?> container, String alias, List<Component> components) {
-    if (started || prerequisite != null) {
-      throw new IllegalStateException("Prerequisite already configured or environment started");
+    if (started) {
+      throw new IllegalStateException("Environment already started");
     }
-    if (container.getContainerId() != null || alias == null || alias.isBlank()) {
+    if (container == null || container.getContainerId() != null || alias == null
+        || !alias.matches("[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")) {
       throw new IllegalArgumentException("Prerequisite must be unstarted and have a network alias");
     }
-    prerequisite = container.withNetwork(network).withNetworkAliases(alias)
+    if (List.of("app", "dapr", "placement", "scheduler").contains(alias)
+        || prerequisites.containsKey(alias)
+        || prerequisites.values().stream().anyMatch(owned -> owned == container)) {
+      throw new IllegalArgumentException("Prerequisite container and network alias must be unique");
+    }
+    container.withNetwork(network).withNetworkAliases(alias)
         .withLabels(Map.of("io.dapr.it.environment", identity));
-    prerequisiteAlias = alias;
-    attachLogs(prerequisite, alias);
+    prerequisites.put(alias, container);
+    attachLogs(container, alias);
     withComponents(components);
     return this;
   }
@@ -244,9 +250,10 @@ public final class DaprTestEnvironment implements Startable {
     }
     started = true;
     try {
-      if (prerequisite != null) {
+      for (Map.Entry<String, GenericContainer<?>> entry : prerequisites.entrySet()) {
+        GenericContainer<?> prerequisite = entry.getValue();
         resources.start(prerequisite);
-        System.out.printf("[%s] %s id=%s image=%s%n", identity, prerequisiteAlias,
+        System.out.printf("[%s] %s id=%s image=%s%n", identity, entry.getKey(),
             prerequisite.getContainerId(), prerequisite.getDockerImageName());
       }
       resources.start(placement);
@@ -275,7 +282,7 @@ public final class DaprTestEnvironment implements Startable {
           Endpoints.http(dapr.getHost(), dapr.getHttpPort()),
           dapr.getContainerId(), placement.getContainerId(), scheduler.getContainerId());
     } catch (RuntimeException | Error failure) {
-      diagnosticLogs(prerequisite, prerequisiteAlias);
+      prerequisites.forEach((alias, container) -> diagnosticLogs(container, alias));
       diagnosticLogs(app, "app");
       diagnosticLogs(dapr, "dapr");
       diagnosticLogs(placement, "placement");
