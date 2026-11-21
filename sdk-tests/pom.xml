@@ -286,6 +286,8 @@
                     <include name="io/dapr/it/actors/ActorExceptionIT$*.class"/>
                     <include name="io/dapr/it/actors/ActorMethodNameIT.class"/>
                     <include name="io/dapr/it/actors/ActorMethodNameIT$*.class"/>
+                    <include name="io/dapr/it/actors/ActorSdkResiliencyIT.class"/>
+                    <include name="io/dapr/it/actors/ActorSdkResiliencyIT$*.class"/>
                     <include name="io/dapr/it/actors/ActorCancelledCallIT.class"/>
                     <include name="io/dapr/it/actors/ActorCancelledCallIT$*.class"/>
                     <include name="io/dapr/it/actors/ActorCancelledCallGrpcHostIT.class"/>
