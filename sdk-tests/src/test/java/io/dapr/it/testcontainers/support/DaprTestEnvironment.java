@@ -528,7 +528,8 @@ public final class DaprTestEnvironment implements Startable {
               && inspected.getState().getStartedAt() != null
               && !Objects.equals(startedAt.get(appId), inspected.getState().getStartedAt())
               && inspectedPort(inspected, APP_PORT) > 0);
-      if (!networkId.equals(network.getId()) || !networkId.equals(docker.inspectNetworkCmd(networkId).exec().getId())) {
+      if (!networkId.equals(network.getId())
+          || !networkId.equals(docker.inspectNetworkCmd().withNetworkId(networkId).exec().getId())) {
         throw new IllegalStateException("App restart changed the owned network");
       }
       for (var entry : containers.entrySet()) {
