@@ -9,29 +9,34 @@
  * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  * See the License for the specific language governing permissions and
  * limitations under the License.
-*/
+ */
 
-package io.dapr.it.actors;
+package io.dapr.it.testcontainers.actors;
 
 import io.dapr.actors.ActorId;
+import io.dapr.actors.client.ActorClient;
 import io.dapr.actors.client.ActorProxy;
 import io.dapr.actors.client.ActorProxyBuilder;
-import io.dapr.it.AppRun;
-import io.dapr.it.containers.BaseContainerIT;
+import io.dapr.it.actors.MethodEntryTracker;
 import io.dapr.it.testcontainers.actors.app.ActorReminderDataParam;
 import io.dapr.it.testcontainers.actors.app.MyActorService;
-import io.dapr.testcontainers.DaprContainer;
+import io.dapr.it.testcontainers.support.DaprTestEnvironment;
+import io.dapr.testcontainers.Component;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.testcontainers.containers.GenericContainer;
 
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.stream.Stream;
 
@@ -41,18 +46,22 @@ import static io.dapr.it.actors.MyActorTestUtils.fetchMethodCallLogs;
 import static io.dapr.it.actors.MyActorTestUtils.validateMessageContent;
 import static io.dapr.it.actors.MyActorTestUtils.validateMethodCalls;
 
-public class ActorReminderRecoveryIT extends BaseContainerIT {
+@Tag("testcontainers")
+public class ActorReminderRecoveryIT {
 
   private static final Logger logger = LoggerFactory.getLogger(ActorReminderRecoveryIT.class);
 
   private static final String METHOD_NAME = "receiveReminder";
 
-  private static DaprContainer dapr;
-  private static AppRun app;
+  private static final DaprTestEnvironment ENVIRONMENT = DaprTestEnvironment.forHttpActors(
+      "actor-reminder-recovery-it", MyActorService.class, "MyActorTest", "MyActorBinaryTest", "MyActorObjectTest")
+      .withPrerequisite(new GenericContainer<>("redis:7-alpine").withExposedPorts(6379), "redis", List.of(
+          new Component("statestore", "state.redis", "v1", Map.of(
+              "redisHost", "redis:6379", "redisPassword", "", "actorStateStore", "true"))));
 
   /**
    * Parameters for this test.
-   * Param #1: useGrpc.
+   * Actor type, reminder payload and expected callback text.
    *
    * @return Collection of parameter tuples.
    */
@@ -83,28 +92,29 @@ public class ActorReminderRecoveryIT extends BaseContainerIT {
   public String reminderName = UUID.randomUUID().toString();
 
   private ActorProxy proxy;
+  private ActorClient actorClient;
+  private ActorId actorId;
+  private String actorType;
+  private boolean registrationAttempted;
 
   @BeforeAll
   public static void start() throws Exception {
-    var pair = startAppAndAttach(
-        "actor-reminder-recovery-it",
-        MyActorService.class,
-        AppRun.AppProtocol.HTTP,
-        appPort -> daprBuilder("actor-reminder-recovery-it")
-            .withAppPort(appPort)
-            .withAppChannelAddress("host.testcontainers.internal")
-            .withComponent(redisStateStore(STATE_STORE_NAME)));
-    dapr = pair.dapr();
-    app = pair.app();
-    waitForActorsReady(dapr);
+    ENVIRONMENT.start();
+  }
+
+  @AfterAll
+  public static void stop() {
+    ENVIRONMENT.stop();
   }
 
   public void setup(String actorType) {
-    ActorId actorId = new ActorId(UUID.randomUUID().toString());
+    this.actorType = actorType;
+    actorId = new ActorId(UUID.randomUUID().toString());
+    actorClient = ENVIRONMENT.actorClient();
     logger.debug("Creating proxy builder");
 
     ActorProxyBuilder<ActorProxy> proxyBuilder =
-        new ActorProxyBuilder(actorType, ActorProxy.class, newActorClient(dapr));
+        new ActorProxyBuilder(actorType, ActorProxy.class, actorClient);
     logger.debug("Creating actorId");
     logger.debug("Building proxy");
     proxy = proxyBuilder.build(actorId);
@@ -112,9 +122,22 @@ public class ActorReminderRecoveryIT extends BaseContainerIT {
 
   @AfterEach
   public void tearDown() {
-    // call unregister
-    logger.debug("Calling actor method 'stopReminder' to unregister reminder");
-    proxy.invokeMethod("stopReminder", this.reminderName).block();
+    try {
+      if (registrationAttempted && actorId != null && actorType != null) {
+        // Resolve the current sidecar mappings even if rebuilding the invocation client failed.
+        try (ActorClient cleanupClient = ENVIRONMENT.actorClient()) {
+          ActorProxy cleanupProxy = new ActorProxyBuilder<>(actorType, ActorProxy.class, cleanupClient).build(actorId);
+          logger.debug("Calling actor method 'stopReminder' to unregister reminder");
+          callWithRetry(() -> cleanupProxy.invokeMethod("stopReminder", reminderName).block(Duration.ofSeconds(5)),
+              10000);
+        }
+      }
+    } finally {
+      if (actorClient != null) {
+        actorClient.close();
+        actorClient = null;
+      }
+    }
   }
 
   /**
@@ -133,7 +156,8 @@ public class ActorReminderRecoveryIT extends BaseContainerIT {
     logger.debug("Invoking actor method 'startReminder' which will register a reminder");
     proxy.invokeMethod("setReminderData", reminderDataParam).block();
 
-    proxy.invokeMethod("startReminder",  reminderName).block();
+    registrationAttempted = true;
+    proxy.invokeMethod("startReminder", reminderName).block();
 
     logger.debug("Waiting for reminder to fire at least 3 times");
     final List<MethodEntryTracker> logs = new ArrayList<>();
@@ -144,37 +168,29 @@ public class ActorReminderRecoveryIT extends BaseContainerIT {
       validateMessageContent(logs, METHOD_NAME, expectedReminderStateText);
     }, 30000);
 
-    // Restarts runtime only.
-    // Pause a bit to let placements settle.
-    logger.info("Pausing 10 seconds to let placements settle.");
-    Thread.sleep(Duration.ofSeconds(10).toMillis());
-
     logger.info("Restarting Dapr sidecar");
-    restartSidecar(dapr);
+    if (ENVIRONMENT.restartSidecar()) {
+      actorClient.close();
+      actorClient = null;
+      proxy = null;
+      actorClient = ENVIRONMENT.actorClient();
+      proxy = new ActorProxyBuilder<>(actorType, ActorProxy.class, actorClient).build(actorId);
+    }
     logger.info("Dapr sidecar restarted");
 
-    logger.info("Pausing 7 seconds to allow sidecar to be healthy");
-    Thread.sleep(7000);
-
+    // This baseline is fetched through the ready, restarted sidecar, not taken from startup output.
+    final List<MethodEntryTracker> postRestartLogs = new ArrayList<>();
     callWithRetry(() -> {
-      logger.info("Fetching logs for " + METHOD_NAME);
-      List<MethodEntryTracker> newLogs = fetchMethodCallLogs(proxy);
-      validateMethodCalls(newLogs, METHOD_NAME, 1);
-      validateMessageContent(newLogs, METHOD_NAME, expectedReminderStateText);
-
-      logger.info("Pausing 10 seconds to allow reminder to fire a few times");
-      try {
-        Thread.sleep(10000);
-      } catch (InterruptedException e) {
-        logger.error("Sleep interrupted");
-        Thread.currentThread().interrupt();
-        throw new RuntimeException(e);
-      }
-
-      logger.info("Fetching more logs for " + METHOD_NAME);
-      List<MethodEntryTracker> newLogs2 = fetchMethodCallLogs(proxy);
-      logger.info("Check if there has been additional calls");
-      validateMethodCalls(newLogs2, METHOD_NAME, countMethodCalls(newLogs, METHOD_NAME) + 3);
+      postRestartLogs.clear();
+      postRestartLogs.addAll(fetchMethodCallLogs(proxy));
+      validateMethodCalls(postRestartLogs, METHOD_NAME, 1);
+      validateMessageContent(postRestartLogs, METHOD_NAME, expectedReminderStateText);
+    }, 30000);
+    final int postRestartCalls = countMethodCalls(postRestartLogs, METHOD_NAME);
+    callWithRetry(() -> {
+      List<MethodEntryTracker> additionalLogs = fetchMethodCallLogs(proxy);
+      validateMethodCalls(additionalLogs, METHOD_NAME, postRestartCalls + 3);
+      validateMessageContent(additionalLogs, METHOD_NAME, expectedReminderStateText);
     }, 60000);
   }
 
