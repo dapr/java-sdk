@@ -19,8 +19,6 @@ import io.dapr.actors.client.ActorClient;
 import io.dapr.client.DaprClient;
 import io.dapr.client.DaprClientBuilder;
 import io.dapr.client.resiliency.ResiliencyOptions;
-import io.dapr.config.Properties;
-import io.dapr.config.Property;
 import io.dapr.testcontainers.Component;
 import io.dapr.testcontainers.Configuration;
 import io.dapr.testcontainers.DaprContainer;
@@ -30,7 +28,6 @@ import io.dapr.testcontainers.DaprProtocol;
 import io.dapr.testcontainers.DaprSchedulerContainer;
 import org.awaitility.Awaitility;
 import org.testcontainers.DockerClientFactory;
-import org.testcontainers.containers.BindMode;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.Network;
 import org.testcontainers.containers.wait.strategy.Wait;
@@ -39,15 +36,11 @@ import org.testcontainers.images.builder.Transferable;
 import org.testcontainers.lifecycle.Startable;
 import reactor.util.retry.Retry;
 
-import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.time.Duration;
-import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -61,7 +54,6 @@ import static io.dapr.it.testcontainers.ContainerConstants.JDK_17_TEMURIN_JAMMY;
 /** Owns an optional application, its sidecar, control plane and private network. */
 public final class DaprTestEnvironment implements Startable {
   private static final int APP_PORT = 8080;
-  private static final String APP_RUNTIME = "/it-runtime";
   private static final String ACTOR_ACK = "ActorEventSubscription: Hosting actor types ";
 
   private enum HostingMode {
@@ -241,27 +233,12 @@ public final class DaprTestEnvironment implements Startable {
         : protocol == DaprProtocol.GRPC
         ? new GrpcCallbackWaitStrategy(APP_PORT).withStartupTimeout(appReadinessTimeout)
         : Wait.forHttp(healthPath).forPort(APP_PORT).forStatusCode(200).withStartupTimeout(appReadinessTimeout);
-    app = mainClass == null ? null : new GenericContainer<>(JDK_17_TEMURIN_JAMMY)
-        .withNetwork(network).withNetworkAliases("app").withLabels(labels)
-        .waitingFor(appWait)
-        .withEnv("DAPR_HTTP_ENDPOINT", Endpoints.http("dapr", 3500).toString())
-        .withEnv("DAPR_GRPC_ENDPOINT", "dapr:50001")
-        .withEnv("DAPR_SIDECAR_IP", "dapr")
-        .withEnv("DAPR_HTTP_PORT", "3500")
-        .withEnv("DAPR_GRPC_PORT", "50001");
-    dapr = new DaprContainer(DaprContainerConstants.DAPR_RUNTIME_IMAGE_TAG)
-        .withNetwork(network).withNetworkAliases("dapr").withLabels(labels)
-        .withAccessToHost(false)
-        .withAppName(appId)
-        .withPlacementContainer(placement).withSchedulerContainer(scheduler)
-        .waitingFor(Wait.forHttp("/v1.0/healthz/outbound").forPort(3500)
-            .forStatusCodeMatching(status -> status >= 200 && status <= 399)
-            .withStartupTimeout(Duration.ofMinutes(2)));
-    if (app == null || hostingMode == HostingMode.ACTOR_EVENTS) {
-      dapr.withAppChannelAddress(null).withAppProtocol(null);
-    } else {
+    app = mainClass == null ? null : ApplicationContainers.application(network, labels, "app", "dapr", appWait);
+    boolean callback = app != null && hostingMode != HostingMode.ACTOR_EVENTS;
+    dapr = ApplicationContainers.sidecar(network, labels, appId, "dapr", placement, scheduler,
+        callback ? "app" : null, callback ? APP_PORT : null, callback ? protocol : null);
+    if (callback) {
       app.withExposedPorts(APP_PORT);
-      dapr.withAppPort(APP_PORT).withAppChannelAddress("app").withAppProtocol(protocol);
     }
     if (app != null) {
       attachLogs(app, "app");
@@ -288,25 +265,10 @@ public final class DaprTestEnvironment implements Startable {
   }
 
   private void configureApplication() {
-    Path runtime = Path.of("target", "it-runtime").toAbsolutePath().normalize();
-    Path lib = runtime.resolve("lib");
-    List<String> classpath = new ArrayList<>();
-    classpath.add(APP_RUNTIME + "/test-classes");
-    classpath.add(APP_RUNTIME + "/classes");
-
-    try (var files = Files.walk(lib)) {
-      classpath.addAll(files.filter(path -> path.toString().endsWith(".jar"))
-          .sorted().map(path -> APP_RUNTIME + "/lib/" + lib.relativize(path).toString().replace('\\', '/'))
-          .toList());
-    } catch (IOException e) {
-      throw new IllegalStateException("Cannot read staged IT dependencies", e);
-    }
-
-    app.withFileSystemBind(runtime.toString(), APP_RUNTIME, BindMode.READ_ONLY);
     if (hostingMode == HostingMode.ACTOR_EVENTS) {
-      app.withCommand("java", "-cp", String.join(":", classpath), mainClass);
+      ApplicationContainers.prepare(app, mainClass);
     } else {
-      app.withCommand("java", "-cp", String.join(":", classpath), mainClass, Integer.toString(APP_PORT));
+      ApplicationContainers.prepare(app, mainClass, Integer.toString(APP_PORT));
     }
   }
 
@@ -698,13 +660,7 @@ public final class DaprTestEnvironment implements Startable {
    */
   public ActorClient actorClient(Map<String, String> metadata, ResiliencyOptions resiliencyOptions) {
     SidecarPorts ports = resolvedSidecarPorts();
-    Map<Property<?>, String> overrides = new LinkedHashMap<>();
-    overrides.put(Properties.HTTP_ENDPOINT, Endpoints.http(dapr.getHost(), ports.http()).toString());
-    overrides.put(Properties.GRPC_ENDPOINT, Endpoints.http(dapr.getHost(), ports.grpc()).getRawAuthority());
-    overrides.put(Properties.SIDECAR_IP, dapr.getHost());
-    overrides.put(Properties.HTTP_PORT, Integer.toString(ports.http()));
-    overrides.put(Properties.GRPC_PORT, Integer.toString(ports.grpc()));
-    return new ActorClient(new Properties(overrides), metadata, resiliencyOptions);
+    return Endpoints.actorClient(dapr.getHost(), ports.http(), ports.grpc(), metadata, resiliencyOptions);
   }
 
   /** Label value identifying just this environment's Docker resources. */

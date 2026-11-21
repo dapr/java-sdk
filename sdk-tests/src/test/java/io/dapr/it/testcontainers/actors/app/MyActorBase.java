@@ -190,7 +190,7 @@ public abstract class MyActorBase<T> extends AbstractActor implements MyActor, R
       // Handles the request by printing message.
       System.out.println(String.format(
           "> Server reminded actor %s of: %s for %s @ %s hosted by instance id %s",
-          this.getId(), reminderName, toStringFunc.apply(state), utcNowAsString, System.getenv("DAPR_HTTP_PORT")));
+          this.getId(), reminderName, toStringFunc.apply(state), utcNowAsString, hostIdentifier()));
 
       this.formatAndLog(false, "receiveReminder", toStringFunc.apply(state));
     });
@@ -240,15 +240,16 @@ public abstract class MyActorBase<T> extends AbstractActor implements MyActor, R
     return stringList;
   }
 
-  /*
-    Return an identifier so we can tell the difference between apps hosting the actor if it moves.
-    Here we use the dapr http port.  Process id would be better but the available approaches
-    do not appear portable.
-   */
+  /** Returns the explicit test host ID, or the legacy port ID for fixtures without one. */
   @Override
   public String getIdentifier() {
     System.out.println("Enter getIdentifier");
-    return System.getenv("DAPR_HTTP_PORT");
+    return hostIdentifier();
+  }
+
+  private String hostIdentifier() {
+    String hostId = System.getenv("DAPR_IT_ACTOR_HOST_ID");
+    return hostId == null ? System.getenv("DAPR_HTTP_PORT") : hostId;
   }
 
   @Override

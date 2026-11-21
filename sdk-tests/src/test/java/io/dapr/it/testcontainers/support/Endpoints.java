@@ -12,10 +12,15 @@
  */
 package io.dapr.it.testcontainers.support;
 
+import io.dapr.actors.client.ActorClient;
 import io.dapr.client.DaprClientBuilder;
+import io.dapr.client.resiliency.ResiliencyOptions;
 import io.dapr.config.Properties;
+import io.dapr.config.Property;
 
 import java.net.URI;
+import java.util.LinkedHashMap;
+import java.util.Map;
 
 /** Addresses for either the Docker network or the test JVM. */
 public final class Endpoints {
@@ -38,5 +43,16 @@ public final class Endpoints {
         .withPropertyOverride(Properties.SIDECAR_IP, host)
         .withPropertyOverride(Properties.HTTP_PORT, Integer.toString(httpPort))
         .withPropertyOverride(Properties.GRPC_PORT, Integer.toString(grpcPort));
+  }
+
+  static ActorClient actorClient(String host, int httpPort, int grpcPort,
+      Map<String, String> metadata, ResiliencyOptions resiliencyOptions) {
+    Map<Property<?>, String> overrides = new LinkedHashMap<>();
+    overrides.put(Properties.HTTP_ENDPOINT, http(host, httpPort).toString());
+    overrides.put(Properties.GRPC_ENDPOINT, http(host, grpcPort).getRawAuthority());
+    overrides.put(Properties.SIDECAR_IP, host);
+    overrides.put(Properties.HTTP_PORT, Integer.toString(httpPort));
+    overrides.put(Properties.GRPC_PORT, Integer.toString(grpcPort));
+    return new ActorClient(new Properties(overrides), metadata, resiliencyOptions);
   }
 }
