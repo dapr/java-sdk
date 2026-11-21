@@ -31,10 +31,12 @@ import reactor.core.publisher.Flux;
 import redis.clients.jedis.Jedis;
 
 import java.time.Duration;
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.TimeUnit;
@@ -54,16 +56,11 @@ public class ConfigurationClientIT {
   private static final Duration UNSUBSCRIBED_INTERVAL = Duration.ofSeconds(2);
   private static final GenericContainer<?> REDIS = new GenericContainer<>("redis:7-alpine").withExposedPorts(6379);
   private static final DaprTestEnvironment ENVIRONMENT = DaprTestEnvironment.withoutApplication("config-it");
-  private static final Map<String, String> INITIAL_VALUES = Map.of(
-      "myconfigkey1", "myconfigvalue1||1",
-      "myconfigkey2", "myconfigvalue2||1",
-      "myconfigkey3", "myconfigvalue3||1"
-  );
-  private static final Map<String, String> UPDATED_VALUES = Map.of(
-      "myconfigkey1", "update_myconfigvalue1||2",
-      "myconfigkey2", "update_myconfigvalue2||2",
-      "myconfigkey3", "update_myconfigvalue3||2"
-  );
+  private String key1;
+  private String key2;
+  private String key3;
+  private Map<String, String> initialValues;
+  private Map<String, String> updatedValues;
 
   private DaprClient daprClient;
   private Jedis jedis;
@@ -85,9 +82,23 @@ public class ConfigurationClientIT {
 
   @BeforeEach
   public void setupConfigStore() {
+    String keyPrefix = UUID.randomUUID().toString();
+    key1 = keyPrefix + "-myconfigkey1";
+    key2 = keyPrefix + "-myconfigkey2";
+    key3 = keyPrefix + "-myconfigkey3";
+    initialValues = Map.of(
+        key1, "myconfigvalue1||1",
+        key2, "myconfigvalue2||1",
+        key3, "myconfigvalue3||1"
+    );
+    updatedValues = Map.of(
+        key1, "update_myconfigvalue1||2",
+        key2, "update_myconfigvalue2||2",
+        key3, "update_myconfigvalue3||2"
+    );
     daprClient = ENVIRONMENT.clientBuilder().build();
     jedis = new Jedis(REDIS.getHost(), REDIS.getMappedPort(6379));
-    seedRedis(INITIAL_VALUES);
+    seedRedis(initialValues);
   }
 
   @AfterEach
@@ -105,7 +116,7 @@ public class ConfigurationClientIT {
 
   @Test
   public void getConfiguration() {
-    ConfigurationItem item = daprClient.getConfiguration(CONFIG_STORE_NAME, "myconfigkey1").block(RESPONSE_TIMEOUT);
+    ConfigurationItem item = daprClient.getConfiguration(CONFIG_STORE_NAME, key1).block(RESPONSE_TIMEOUT);
     assertNotNull(item);
     assertEquals("myconfigvalue1", item.getValue());
     assertEquals("1", item.getVersion());
@@ -114,13 +125,13 @@ public class ConfigurationClientIT {
   @Test
   public void getConfigurations() {
     Map<String, ConfigurationItem> items = daprClient
-        .getConfiguration(CONFIG_STORE_NAME, "myconfigkey1", "myconfigkey2").block(RESPONSE_TIMEOUT);
+        .getConfiguration(CONFIG_STORE_NAME, key1, key2).block(RESPONSE_TIMEOUT);
     assertNotNull(items);
-    assertEquals(Set.of("myconfigkey1", "myconfigkey2"), items.keySet());
-    assertEquals("myconfigvalue1", items.get("myconfigkey1").getValue());
-    assertEquals("myconfigvalue2", items.get("myconfigkey2").getValue());
-    assertEquals("1", items.get("myconfigkey1").getVersion());
-    assertEquals("1", items.get("myconfigkey2").getVersion());
+    assertEquals(Set.of(key1, key2), items.keySet());
+    assertEquals("myconfigvalue1", items.get(key1).getValue());
+    assertEquals("myconfigvalue2", items.get(key2).getValue());
+    assertEquals("1", items.get(key1).getVersion());
+    assertEquals("1", items.get(key2).getVersion());
   }
 
   @Test
@@ -128,18 +139,18 @@ public class ConfigurationClientIT {
     BlockingQueue<SubscribeConfigurationResponse> observations = new ArrayBlockingQueue<>(16);
     AtomicReference<Throwable> failure = new AtomicReference<>();
     AtomicReference<String> subscriptionId = new AtomicReference<>();
-    Disposable subscription = subscribe(observations, failure, subscriptionId, "myconfigkey1", "myconfigkey2");
+    Disposable subscription = subscribe(observations, failure, subscriptionId, key1, key2);
     try {
-      awaitAcknowledgement(observations, failure, subscriptionId);
-      seedRedis(UPDATED_VALUES);
-      Set<String> remaining = new HashSet<>(Set.of("myconfigkey1", "myconfigkey2"));
+      awaitAcknowledgement(observations, failure, subscriptionId, key1, key2);
+      seedRedis(updatedValues);
+      Set<String> remaining = new HashSet<>(Set.of(key1, key2));
       long deadline = System.nanoTime() + RESPONSE_TIMEOUT.toNanos();
       while (!remaining.isEmpty()) {
         SubscribeConfigurationResponse update = awaitResponse(observations, failure, deadline);
         assertEquals(1, update.getItems().size());
         String key = update.getItems().keySet().iterator().next();
-        assertTrue(Set.of("myconfigkey1", "myconfigkey2").contains(key), "Unexpected configuration key: " + key);
-        assertUpdate(update, key, UPDATED_VALUES.get(key).split("\\|\\|", 2)[0], "2");
+        assertTrue(Set.of(key1, key2).contains(key), "Unexpected configuration key: " + key);
+        assertUpdate(update, key, updatedValues.get(key).split("\\|\\|", 2)[0], "2");
         remaining.remove(key);
       }
       assertNoAsyncFailure(failure);
@@ -160,20 +171,20 @@ public class ConfigurationClientIT {
     BlockingQueue<SubscribeConfigurationResponse> observations = new ArrayBlockingQueue<>(16);
     AtomicReference<Throwable> failure = new AtomicReference<>();
     AtomicReference<String> subscriptionId = new AtomicReference<>();
-    Disposable subscription = subscribe(observations, failure, subscriptionId, "myconfigkey1");
+    Disposable subscription = subscribe(observations, failure, subscriptionId, key1);
     boolean unsubscribed = false;
     try {
-      awaitAcknowledgement(observations, failure, subscriptionId);
-      assertEquals("OK", jedis.set("myconfigkey1", "update_myconfigvalue1||2"));
+      awaitAcknowledgement(observations, failure, subscriptionId, key1);
+      assertEquals("OK", jedis.set(key1, "update_myconfigvalue1||2"));
       SubscribeConfigurationResponse delivered = awaitResponse(
           observations, failure, System.nanoTime() + RESPONSE_TIMEOUT.toNanos());
-      assertUpdate(delivered, "myconfigkey1", "update_myconfigvalue1", "2");
+      assertUpdate(delivered, key1, "update_myconfigvalue1", "2");
 
       unsubscribe(subscriptionId.get());
       unsubscribed = true;
       // Keep the same consumer attached: disposal here would manufacture a successful negative assertion.
       for (int version = 3; version <= 7; version++) {
-        assertEquals("OK", jedis.set("myconfigkey1", "after_unsubscribe_myconfigvalue1_" + version + "||" + version));
+        assertEquals("OK", jedis.set(key1, "after_unsubscribe_myconfigvalue1_" + version + "||" + version));
       }
       long deadline = System.nanoTime() + UNSUBSCRIBED_INTERVAL.toNanos();
       while (System.nanoTime() < deadline) {
@@ -213,13 +224,39 @@ public class ConfigurationClientIT {
   }
 
   private void awaitAcknowledgement(BlockingQueue<SubscribeConfigurationResponse> observations,
-      AtomicReference<Throwable> failure, AtomicReference<String> subscriptionId) throws InterruptedException {
+      AtomicReference<Throwable> failure, AtomicReference<String> subscriptionId, String... keys)
+      throws InterruptedException {
     SubscribeConfigurationResponse acknowledgement = awaitResponse(
         observations, failure, System.nanoTime() + RESPONSE_TIMEOUT.toNanos());
     assertTrue(acknowledgement.getItems().isEmpty(), "Expected subscription acknowledgement before updates");
     assertNotNull(acknowledgement.getSubscriptionId());
     assertTrue(!acknowledgement.getSubscriptionId().isBlank());
     assertEquals(acknowledgement.getSubscriptionId(), subscriptionId.get());
+
+    // The runtime's ID does not await Redis SUBSCRIBE registration in the component's asynchronous workers.
+    // Unique per-test keys prevent an older subscription from satisfying this registration check.
+    // redisDB is unset in the component (default 0), matching this Jedis connection's selected DB.
+    int database = jedis.getDB();
+    String[] channels = Arrays.stream(keys)
+        .map(key -> "__keyspace@" + database + "__:" + key).toArray(String[]::new);
+    long deadline = System.nanoTime() + RESPONSE_TIMEOUT.toNanos();
+    Map<String, Long> lastCounts = Map.of();
+    while (System.nanoTime() < deadline) {
+      assertNoAsyncFailure(failure);
+      Map<String, Long> counts = jedis.pubsubNumSub(channels);
+      lastCounts = counts;
+      assertNoAsyncFailure(failure);
+      if (Arrays.stream(channels).allMatch(channel -> counts.getOrDefault(channel, 0L) > 0)) {
+        return;
+      }
+      long remaining = deadline - System.nanoTime();
+      if (remaining > 0) {
+        TimeUnit.NANOSECONDS.sleep(Math.min(TimeUnit.MILLISECONDS.toNanos(25), remaining));
+      }
+    }
+    assertNoAsyncFailure(failure);
+    fail("Timed out waiting for Redis subscription registration: keys=" + Arrays.toString(keys)
+        + ", channels=" + Arrays.toString(channels) + ", subscriberCounts=" + lastCounts);
   }
 
   private SubscribeConfigurationResponse awaitResponse(BlockingQueue<SubscribeConfigurationResponse> observations,
