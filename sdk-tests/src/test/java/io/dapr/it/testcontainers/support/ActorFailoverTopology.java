@@ -178,6 +178,8 @@ public final class ActorFailoverTopology implements Startable {
         return metadata != null && (!actorHost || metadata.getActors().stream()
             .anyMatch(actor -> actorType.equals(actor.getType())));
       });
+    } catch (Exception e) {
+      throw new IllegalStateException("Sidecar readiness failed for " + dapr.getAppName(), e);
     }
   }
 
