@@ -166,7 +166,13 @@ public class ActorGrpcHostIT {
   public void reconnectsAfterSidecarRestart() throws Exception {
     ActorProxy beforeRestart = newProxy("MyActorTest");
     callWithRetry(() -> assertEquals("olleh", beforeRestart.invokeMethod("say", "hello", String.class).block()), 30000);
-    ENVIRONMENT.restartSidecar();
+    if (ENVIRONMENT.restartSidecar()) {
+      actorClient.close();
+      actorClient = ENVIRONMENT.actorClient();
+      System.out.println("ActorGrpcHostIT: rebuilt actor client for changed sidecar mappings");
+    } else {
+      System.out.println("ActorGrpcHostIT: retained actor client for unchanged sidecar mappings");
+    }
 
     ActorProxy proxy = newProxy("MyActorTest");
     callWithRetry(() -> assertEquals("olleh", proxy.invokeMethod("say", "hello", String.class).block()), 60000);

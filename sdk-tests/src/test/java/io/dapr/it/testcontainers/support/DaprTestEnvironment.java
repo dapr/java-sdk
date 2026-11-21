@@ -12,6 +12,7 @@
  */
 package io.dapr.it.testcontainers.support;
 
+import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.model.ExposedPort;
 import io.dapr.actors.client.ActorClient;
 import io.dapr.client.DaprClient;
@@ -26,7 +27,6 @@ import io.dapr.testcontainers.DaprContainerConstants;
 import io.dapr.testcontainers.DaprPlacementContainer;
 import io.dapr.testcontainers.DaprProtocol;
 import io.dapr.testcontainers.DaprSchedulerContainer;
-import io.dapr.testcontainers.wait.strategy.DaprWait;
 import org.awaitility.Awaitility;
 import org.testcontainers.DockerClientFactory;
 import org.testcontainers.containers.BindMode;
@@ -50,6 +50,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static io.dapr.it.testcontainers.ContainerConstants.JDK_17_TEMURIN_JAMMY;
 
@@ -62,6 +63,10 @@ public final class DaprTestEnvironment implements Startable {
   private enum HostingMode {
     CALLBACK, ACTOR_EVENTS
   }
+
+  private record SidecarPorts(int http, int grpc) { }
+
+  private volatile SidecarPorts sidecarPorts;
 
   private final HostingMode hostingMode;
   private final List<String> actorTypes;
@@ -330,6 +335,7 @@ public final class DaprTestEnvironment implements Startable {
       if (hostingMode != HostingMode.ACTOR_EVENTS) {
         resources.start(dapr);
       }
+      sidecarPorts = new SidecarPorts(dapr.getHttpPort(), dapr.getGrpcPort());
       System.out.printf("[%s] dapr id=%s endpoint=%s grpc=%s:%d%n", identity, dapr.getContainerId(),
           Endpoints.http(dapr.getHost(), dapr.getHttpPort()), dapr.getHost(), dapr.getGrpcPort());
 
@@ -375,18 +381,25 @@ public final class DaprTestEnvironment implements Startable {
           app.isRunning() && appOutput.substring(acknowledgementCursor).contains(ACTOR_ACK));
     }
     if (!actorTypes.isEmpty()) {
-      DaprWait.forCondition(metadata -> actorTypes.stream().allMatch(type -> metadata.getActors().stream()
-          .anyMatch(actor -> type.equals(actor.getType()))), "registered actor types " + actorTypes)
-          .withStartupTimeout(Duration.ofMinutes(2)).waitUntilReady(dapr);
+      try (DaprClient client = clientBuilder().build()) {
+        Awaitility.await().atMost(Duration.ofMinutes(2)).ignoreExceptions().until(() -> {
+          var metadata = client.getMetadata().block(Duration.ofSeconds(5));
+          return metadata != null && actorTypes.stream().allMatch(type -> metadata.getActors().stream()
+              .anyMatch(actor -> type.equals(actor.getType())));
+        });
+      } catch (Exception e) {
+        throw new IllegalStateException("Actor registration readiness failed for " + actorTypes, e);
+      }
     }
   }
 
   /**
    * Restarts only the existing daprd container for a running HTTP or actor-event host.
-   * The application, backing services, control plane and network remain alive; clients retain their mapped endpoints.
+   * The application, backing services, control plane and network remain alive. Fresh Docker inspection resolves ports.
    * Both modes require fresh sidecar health and actor metadata; actor-event hosts also require a new stream ACK.
+   * @return True when host mappings changed and callers must close and rebuild their existing clients.
    */
-  public void restartSidecar() {
+  public boolean restartSidecar() {
     if (app == null || actorTypes.isEmpty() || !started || !app.isRunning() || !dapr.isRunning()
         || (hostingMode != HostingMode.ACTOR_EVENTS && protocol != DaprProtocol.HTTP)) {
       throw new IllegalStateException("Restart requires a running HTTP or actor-event actor environment");
@@ -408,40 +421,86 @@ public final class DaprTestEnvironment implements Startable {
     String daprId = dapr.getContainerId();
     String startedAt = docker.inspectContainerCmd(daprId).exec().getState().getStartedAt();
     String host = dapr.getHost();
-    int httpPort = dapr.getHttpPort();
-    int grpcPort = dapr.getGrpcPort();
+    SidecarPorts oldPorts = resolvedSidecarPorts();
     int acknowledgementCursor = hostingMode == HostingMode.ACTOR_EVENTS ? appOutput.length() : 0;
+    System.out.printf("[%s] daprd restart id=%s oldStartedAt=%s oldPorts=%s host=%s ackCursor=%d "
+        + "retainedStartedAt=%s network=%s%n", identity, daprId, startedAt, oldPorts, host,
+        acknowledgementCursor, retainedStartedAt, networkId);
 
     // Do not call GenericContainer.stop()/start(): that removes and recreates the container.
     docker.restartContainerCmd(daprId).exec();
-    var restarted = docker.inspectContainerCmd(daprId).exec();
-    if (Objects.equals(startedAt, restarted.getState().getStartedAt())
-        || !Objects.equals(networkId, network.getId()) || !host.equals(dapr.getHost())
-        || httpPort != dapr.getHttpPort() || grpcPort != dapr.getGrpcPort()) {
-      throw new IllegalStateException("Sidecar restart changed topology or did not restart daprd");
+    AtomicReference<InspectContainerResponse> lastInspection = new AtomicReference<>();
+    InspectContainerResponse restarted;
+    try {
+      restarted = Awaitility.await().atMost(Duration.ofMinutes(1)).until(() -> {
+        var inspected = docker.inspectContainerCmd(daprId).exec();
+        lastInspection.set(inspected);
+        return inspected;
+      }, inspected -> inspected.getState() != null && Boolean.TRUE.equals(inspected.getState().getRunning())
+          && inspected.getState().getStartedAt() != null
+          && !Objects.equals(startedAt, inspected.getState().getStartedAt())
+          && inspectedPort(inspected, 3500) > 0 && inspectedPort(inspected, 50001) > 0);
+    } catch (RuntimeException e) {
+      var last = lastInspection.get();
+      System.err.printf("[%s] daprd restart polling failed id=%s lastStartedAt=%s lastRunning=%s "
+          + "lastHttp=%d lastGrpc=%d%n", identity, daprId,
+          last == null || last.getState() == null ? null : last.getState().getStartedAt(),
+          last == null || last.getState() == null ? null : last.getState().getRunning(),
+          last == null ? 0 : inspectedPort(last, 3500), last == null ? 0 : inspectedPort(last, 50001));
+      throw e;
+    }
+    if (!Objects.equals(networkId, network.getId()) || !host.equals(dapr.getHost())) {
+      throw new IllegalStateException("Sidecar restart changed network or host");
     }
     for (var entry : containers.entrySet()) {
-      var state = docker.inspectContainerCmd(entry.getValue()).exec().getState();
+      var inspected = docker.inspectContainerCmd(entry.getValue()).exec();
+      var state = inspected.getState();
       if (!entry.getValue().equals(entry.getKey().getContainerId())
+          || !entry.getValue().equals(inspected.getId())
           || !Boolean.TRUE.equals(state.getRunning())
+          || (entry.getKey() == dapr && !Objects.equals(restarted.getState().getStartedAt(), state.getStartedAt()))
           || (entry.getKey() != dapr
-              && !Objects.equals(retainedStartedAt.get(entry.getValue()), state.getStartedAt()))) {
-        throw new IllegalStateException("Sidecar restart replaced or stopped an owned container");
+              && !Objects.equals(retainedStartedAt.get(entry.getValue()), state.getStartedAt()))
+          || inspected.getNetworkSettings().getNetworks().values().stream()
+              .noneMatch(containerNetwork -> networkId.equals(containerNetwork.getNetworkID()))) {
+        throw new IllegalStateException("Sidecar restart replaced, stopped or disconnected an owned container");
       }
+      System.out.printf("[%s] retained id=%s startedAt=%s running=%s network=%s%n", identity,
+          entry.getValue(), state.getStartedAt(), state.getRunning(), networkId);
     }
-    var bindings = restarted.getNetworkSettings().getPorts().getBindings();
-    for (var port : Map.of(3500, httpPort, 50001, grpcPort).entrySet()) {
-      var mapped = bindings.get(ExposedPort.tcp(port.getKey()));
-      if (mapped == null || !Arrays.stream(mapped)
-          .anyMatch(binding -> Integer.toString(port.getValue()).equals(binding.getHostPortSpec()))) {
-        throw new IllegalStateException("Sidecar restart changed mapped ports");
-      }
-    }
-    Wait.forHttp("/v1.0/healthz/outbound").forPort(3500)
-        .forStatusCodeMatching(status -> status >= 200 && status <= 399)
-        .withStartupTimeout(Duration.ofMinutes(2)).waitUntilReady(dapr);
+    SidecarPorts newPorts = new SidecarPorts(inspectedPort(restarted, 3500), inspectedPort(restarted, 50001));
+    boolean mappingsChanged = !oldPorts.equals(newPorts);
+    sidecarPorts = newPorts;
+    System.out.printf("[%s] daprd restarted id=%s oldStartedAt=%s newStartedAt=%s oldPorts=%s newPorts=%s "
+        + "mappingsChanged=%s bindings=%s%n", identity, daprId, startedAt, restarted.getState().getStartedAt(),
+        oldPorts, newPorts, mappingsChanged, restarted.getNetworkSettings().getPorts().getBindings());
     waitForSidecar();
     waitForActorHosting(acknowledgementCursor);
+    System.out.printf("[%s] fresh actor hosting ready id=%s actorTypes=%s ackCursor=%d mode=%s%n",
+        identity, daprId, actorTypes, acknowledgementCursor, hostingMode);
+    return mappingsChanged;
+  }
+
+  private static int inspectedPort(InspectContainerResponse inspected, int internalPort) {
+    if (inspected.getNetworkSettings() == null || inspected.getNetworkSettings().getPorts() == null) {
+      return 0;
+    }
+    var allBindings = inspected.getNetworkSettings().getPorts().getBindings();
+    if (allBindings == null) {
+      return 0;
+    }
+    var bindings = allBindings.get(ExposedPort.tcp(internalPort));
+    if (bindings == null) {
+      return 0;
+    }
+    return Arrays.stream(bindings).filter(Objects::nonNull).map(binding -> binding.getHostPortSpec())
+        .filter(Objects::nonNull).filter(port -> port.matches("[0-9]{1,5}"))
+        .mapToInt(Integer::parseInt).filter(port -> port > 0 && port <= 65535).findFirst().orElse(0);
+  }
+
+  private SidecarPorts resolvedSidecarPorts() {
+    SidecarPorts resolved = sidecarPorts;
+    return resolved == null ? new SidecarPorts(dapr.getHttpPort(), dapr.getGrpcPort()) : resolved;
   }
 
   private void diagnosticLogs(GenericContainer<?> container, String alias) {
@@ -496,7 +555,8 @@ public final class DaprTestEnvironment implements Startable {
 
   /** Returns a client builder configured for the mapped sidecar ports. */
   public DaprClientBuilder clientBuilder() {
-    return Endpoints.client(dapr.getHost(), dapr.getHttpPort(), dapr.getGrpcPort());
+    SidecarPorts ports = resolvedSidecarPorts();
+    return Endpoints.client(dapr.getHost(), ports.http(), ports.grpc());
   }
 
   /** Returns a mapped actor client; the caller must close it. */
@@ -511,12 +571,13 @@ public final class DaprTestEnvironment implements Startable {
    * @return Actor client using this sidecar's mapped endpoints.
    */
   public ActorClient actorClient(Map<String, String> metadata, ResiliencyOptions resiliencyOptions) {
+    SidecarPorts ports = resolvedSidecarPorts();
     Map<Property<?>, String> overrides = new LinkedHashMap<>();
-    overrides.put(Properties.HTTP_ENDPOINT, Endpoints.http(dapr.getHost(), dapr.getHttpPort()).toString());
-    overrides.put(Properties.GRPC_ENDPOINT, Endpoints.http(dapr.getHost(), dapr.getGrpcPort()).getRawAuthority());
+    overrides.put(Properties.HTTP_ENDPOINT, Endpoints.http(dapr.getHost(), ports.http()).toString());
+    overrides.put(Properties.GRPC_ENDPOINT, Endpoints.http(dapr.getHost(), ports.grpc()).getRawAuthority());
     overrides.put(Properties.SIDECAR_IP, dapr.getHost());
-    overrides.put(Properties.HTTP_PORT, Integer.toString(dapr.getHttpPort()));
-    overrides.put(Properties.GRPC_PORT, Integer.toString(dapr.getGrpcPort()));
+    overrides.put(Properties.HTTP_PORT, Integer.toString(ports.http()));
+    overrides.put(Properties.GRPC_PORT, Integer.toString(ports.grpc()));
     return new ActorClient(new Properties(overrides), metadata, resiliencyOptions);
   }
 
