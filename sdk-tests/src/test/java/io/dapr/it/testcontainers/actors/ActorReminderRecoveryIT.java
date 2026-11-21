@@ -17,14 +17,14 @@ import io.dapr.actors.ActorId;
 import io.dapr.actors.client.ActorClient;
 import io.dapr.actors.client.ActorProxy;
 import io.dapr.actors.client.ActorProxyBuilder;
+import io.dapr.client.resiliency.ResiliencyOptions;
 import io.dapr.it.actors.MethodEntryTracker;
 import io.dapr.it.testcontainers.actors.app.ActorReminderDataParam;
 import io.dapr.it.testcontainers.actors.app.MyActorService;
 import io.dapr.it.testcontainers.support.DaprTestEnvironment;
 import io.dapr.testcontainers.Component;
-import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
@@ -34,6 +34,7 @@ import org.slf4j.LoggerFactory;
 import org.testcontainers.containers.GenericContainer;
 
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -53,11 +54,9 @@ public class ActorReminderRecoveryIT {
 
   private static final String METHOD_NAME = "receiveReminder";
 
-  private static final DaprTestEnvironment ENVIRONMENT = DaprTestEnvironment.forHttpActors(
-      "actor-reminder-recovery-it", MyActorService.class, "MyActorTest", "MyActorBinaryTest", "MyActorObjectTest")
-      .withPrerequisite(new GenericContainer<>("redis:7-alpine").withExposedPorts(6379), "redis", List.of(
-          new Component("statestore", "state.redis", "v1", Map.of(
-              "redisHost", "redis:6379", "redisPassword", "", "actorStateStore", "true"))));
+  private static final Duration RPC_TIMEOUT = Duration.ofSeconds(5);
+
+  private DaprTestEnvironment environment;
 
   /**
    * Parameters for this test.
@@ -96,21 +95,25 @@ public class ActorReminderRecoveryIT {
   private ActorId actorId;
   private String actorType;
   private boolean registrationAttempted;
+  private int lastObservedCalls;
 
-  @BeforeAll
-  public static void start() throws Exception {
-    ENVIRONMENT.start();
-  }
-
-  @AfterAll
-  public static void stop() {
-    ENVIRONMENT.stop();
+  @BeforeEach
+  public void start() throws Exception {
+    registrationAttempted = false;
+    lastObservedCalls = 0;
+    // Isolate payload cases without changing the resources retained during each sidecar restart.
+    environment = DaprTestEnvironment.forHttpActors(
+        "actor-reminder-recovery-it", MyActorService.class, "MyActorTest", "MyActorBinaryTest", "MyActorObjectTest")
+        .withPrerequisite(new GenericContainer<>("redis:7-alpine").withExposedPorts(6379), "redis", List.of(
+            new Component("statestore", "state.redis", "v1", Map.of(
+                "redisHost", "redis:6379", "redisPassword", "", "actorStateStore", "true"))));
+    environment.start();
   }
 
   public void setup(String actorType) {
     this.actorType = actorType;
     actorId = new ActorId(UUID.randomUUID().toString());
-    actorClient = ENVIRONMENT.actorClient();
+    actorClient = newActorClient();
     logger.debug("Creating proxy builder");
 
     ActorProxyBuilder<ActorProxy> proxyBuilder =
@@ -125,17 +128,23 @@ public class ActorReminderRecoveryIT {
     try {
       if (registrationAttempted && actorId != null && actorType != null) {
         // Resolve the current sidecar mappings even if rebuilding the invocation client failed.
-        try (ActorClient cleanupClient = ENVIRONMENT.actorClient()) {
+        try (ActorClient cleanupClient = newActorClient()) {
           ActorProxy cleanupProxy = new ActorProxyBuilder<>(actorType, ActorProxy.class, cleanupClient).build(actorId);
           logger.debug("Calling actor method 'stopReminder' to unregister reminder");
-          callWithRetry(() -> cleanupProxy.invokeMethod("stopReminder", reminderName).block(Duration.ofSeconds(5)),
+          callWithRetry(() -> cleanupProxy.invokeMethod("stopReminder", reminderName).block(RPC_TIMEOUT),
               10000);
         }
       }
     } finally {
-      if (actorClient != null) {
-        actorClient.close();
+      try {
+        if (actorClient != null) {
+          actorClient.close();
+        }
+      } finally {
         actorClient = null;
+        if (environment != null) {
+          environment.stop();
+        }
       }
     }
   }
@@ -154,26 +163,26 @@ public class ActorReminderRecoveryIT {
     setup(actorType);
 
     logger.debug("Invoking actor method 'startReminder' which will register a reminder");
-    proxy.invokeMethod("setReminderData", reminderDataParam).block();
+    proxy.invokeMethod("setReminderData", reminderDataParam).block(RPC_TIMEOUT);
 
     registrationAttempted = true;
-    proxy.invokeMethod("startReminder", reminderName).block();
+    proxy.invokeMethod("startReminder", reminderName).block(RPC_TIMEOUT);
 
     logger.debug("Waiting for reminder to fire at least 3 times");
     final List<MethodEntryTracker> logs = new ArrayList<>();
     callWithRetry(() -> {
       logs.clear();
-      logs.addAll(fetchMethodCallLogs(proxy));
+      logs.addAll(fetchLogs("initial"));
       validateMethodCalls(logs, METHOD_NAME, 3);
       validateMessageContent(logs, METHOD_NAME, expectedReminderStateText);
     }, 30000);
 
     logger.info("Restarting Dapr sidecar");
-    if (ENVIRONMENT.restartSidecar()) {
+    if (environment.restartSidecar()) {
       actorClient.close();
       actorClient = null;
       proxy = null;
-      actorClient = ENVIRONMENT.actorClient();
+      actorClient = newActorClient();
       proxy = new ActorProxyBuilder<>(actorType, ActorProxy.class, actorClient).build(actorId);
     }
     logger.info("Dapr sidecar restarted");
@@ -182,16 +191,40 @@ public class ActorReminderRecoveryIT {
     final List<MethodEntryTracker> postRestartLogs = new ArrayList<>();
     callWithRetry(() -> {
       postRestartLogs.clear();
-      postRestartLogs.addAll(fetchMethodCallLogs(proxy));
+      postRestartLogs.addAll(fetchLogs("post-restart-baseline"));
       validateMethodCalls(postRestartLogs, METHOD_NAME, 1);
       validateMessageContent(postRestartLogs, METHOD_NAME, expectedReminderStateText);
     }, 30000);
     final int postRestartCalls = countMethodCalls(postRestartLogs, METHOD_NAME);
     callWithRetry(() -> {
-      List<MethodEntryTracker> additionalLogs = fetchMethodCallLogs(proxy);
+      List<MethodEntryTracker> additionalLogs = fetchLogs("post-restart-additional");
       validateMethodCalls(additionalLogs, METHOD_NAME, postRestartCalls + 3);
       validateMessageContent(additionalLogs, METHOD_NAME, expectedReminderStateText);
     }, 60000);
+  }
+
+  private ActorClient newActorClient() {
+    return environment.actorClient(null, new ResiliencyOptions().setTimeout(RPC_TIMEOUT).setMaxRetries(0));
+  }
+
+  private List<MethodEntryTracker> fetchLogs(String phase) {
+    long start = System.nanoTime();
+    boolean completed = false;
+    logger.info("Reminder observation start phase={} actorType={} actorId={} reminder={} environment={} "
+        + "wall={} nano={} lastCount={}", phase, actorType, actorId, reminderName, environment.identity(),
+        Instant.now(), start, lastObservedCalls);
+    try {
+      List<MethodEntryTracker> logs = fetchMethodCallLogs(proxy, RPC_TIMEOUT);
+      lastObservedCalls = countMethodCalls(logs, METHOD_NAME);
+      completed = true;
+      return logs;
+    } finally {
+      long end = System.nanoTime();
+      logger.info("Reminder observation end phase={} actorType={} actorId={} reminder={} environment={} "
+          + "wall={} nano={} elapsedMillis={} completed={} lastCount={}", phase, actorType, actorId,
+          reminderName, environment.identity(), Instant.now(), end, Duration.ofNanos(end - start).toMillis(),
+          completed, lastObservedCalls);
+    }
   }
 
 }
