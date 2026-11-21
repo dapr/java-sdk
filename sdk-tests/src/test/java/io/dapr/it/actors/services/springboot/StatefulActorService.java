@@ -14,6 +14,7 @@ limitations under the License.
 package io.dapr.it.actors.services.springboot;
 
 import io.dapr.actors.runtime.ActorRuntime;
+import io.dapr.it.testcontainers.actors.services.springboot.DaprApplication;
 import io.dapr.serializer.DefaultObjectSerializer;
 
 import java.time.Duration;

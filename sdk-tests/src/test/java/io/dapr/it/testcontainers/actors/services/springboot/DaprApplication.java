@@ -8,10 +8,10 @@
  * distributed under the License is distributed on an "AS IS" BASIS,
  * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  * See the License for the specific language governing permissions and
-limitations under the License.
-*/
+ * limitations under the License.
+ */
 
-package io.dapr.it.actors.app;
+package io.dapr.it.testcontainers.actors.services.springboot;
 
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
@@ -20,13 +20,16 @@ import org.springframework.boot.autoconfigure.SpringBootApplication;
  * Dapr's HTTP callback implementation via SpringBoot.
  */
 @SpringBootApplication
-public class TestApplication {
+public class DaprApplication {
+
   /**
    * Starts Dapr's callback in a given port.
+   *
    * @param port Port to listen to.
    */
   public static void start(long port) {
-    SpringApplication.run(TestApplication.class, String.format("--server.port=%d", port));
+    SpringApplication app = new SpringApplication(DaprApplication.class);
+    app.run(String.format("--server.port=%d", port));
   }
 
 }

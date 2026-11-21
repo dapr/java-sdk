@@ -8,29 +8,33 @@
  * distributed under the License is distributed on an "AS IS" BASIS,
  * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  * See the License for the specific language governing permissions and
-limitations under the License.
-*/
+ * limitations under the License.
+ */
 
-package io.dapr.it.actors;
+package io.dapr.it.testcontainers.actors;
 
 import io.dapr.actors.ActorId;
 import io.dapr.actors.client.ActorClient;
 import io.dapr.actors.client.ActorProxy;
 import io.dapr.actors.client.ActorProxyBuilder;
 import io.dapr.exceptions.DaprException;
-import io.dapr.it.actors.app.ActorReminderDataParam;
-import io.dapr.it.actors.app.MyActorGrpcService;
-import io.dapr.it.containers.BaseContainerIT;
-import io.dapr.testcontainers.DaprContainer;
-import io.dapr.testcontainers.DaprProtocol;
+import io.dapr.it.actors.MethodEntryTracker;
+import io.dapr.it.testcontainers.actors.app.ActorReminderDataParam;
+import io.dapr.it.testcontainers.actors.app.MyActorGrpcService;
+import io.dapr.it.testcontainers.support.DaprTestEnvironment;
+import io.dapr.testcontainers.Component;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.testcontainers.containers.GenericContainer;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.stream.Stream;
 
@@ -47,25 +51,34 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * Hosts actors over the Dapr actor event stream (SubscribeActorEventsAlpha1). The app listens on no port and
  * daprd runs without an app port.
  */
-public class ActorGrpcHostIT extends BaseContainerIT {
+@Tag("testcontainers")
+public class ActorGrpcHostIT {
 
   private static final String APP_NAME = "actor-grpc-host-it";
 
-  private static DaprContainer dapr;
+  private static final DaprTestEnvironment ENVIRONMENT = DaprTestEnvironment.forActorEvents(
+      APP_NAME, MyActorGrpcService.class, "MyActorTest", "MyActorBinaryTest", "MyActorObjectTest")
+      .withPrerequisite(new GenericContainer<>("redis:7-alpine").withExposedPorts(6379), "redis", List.of(
+          new Component("statestore", "state.redis", "v1", Map.of(
+              "redisHost", "redis:6379", "redisPassword", "", "actorStateStore", "true"))));
 
   private static ActorClient actorClient;
 
   @BeforeAll
   public static void start() throws Exception {
-    var pair = startActorHostAndAttach(
-        APP_NAME,
-        MyActorGrpcService.class,
-        () -> daprBuilder(APP_NAME)
-            .withAppProtocol(DaprProtocol.GRPC)
-            .withComponent(redisStateStore(STATE_STORE_NAME)));
-    dapr = pair.dapr();
-    actorClient = newActorClient(dapr);
-    waitForActorsReady(dapr);
+    ENVIRONMENT.start();
+    actorClient = ENVIRONMENT.actorClient();
+  }
+
+  @AfterAll
+  public static void stop() {
+    try {
+      if (actorClient != null) {
+        actorClient.close();
+      }
+    } finally {
+      ENVIRONMENT.stop();
+    }
   }
 
   public static Stream<Arguments> actorTypes() {
@@ -151,7 +164,9 @@ public class ActorGrpcHostIT extends BaseContainerIT {
 
   @Test
   public void reconnectsAfterSidecarRestart() throws Exception {
-    restartSidecar(dapr);
+    ActorProxy beforeRestart = newProxy("MyActorTest");
+    callWithRetry(() -> assertEquals("olleh", beforeRestart.invokeMethod("say", "hello", String.class).block()), 30000);
+    ENVIRONMENT.restartSidecar();
 
     ActorProxy proxy = newProxy("MyActorTest");
     callWithRetry(() -> assertEquals("olleh", proxy.invokeMethod("say", "hello", String.class).block()), 60000);
