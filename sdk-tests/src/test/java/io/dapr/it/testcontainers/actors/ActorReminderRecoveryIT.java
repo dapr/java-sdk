@@ -121,7 +121,7 @@ public class ActorReminderRecoveryIT {
   }
 
   @AfterEach
-  public void tearDown() {
+  public void tearDown() throws InterruptedException {
     try {
       if (registrationAttempted && actorId != null && actorType != null) {
         // Resolve the current sidecar mappings even if rebuilding the invocation client failed.
