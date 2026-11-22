@@ -18,7 +18,6 @@ import io.dapr.workflows.WorkflowTaskRetryHandler;
 import io.dapr.workflows.WorkflowTaskRetryPolicy;
 import io.dapr.workflows.client.WorkflowRuntimeStatus;
 import io.dapr.workflows.task.client.DurableTaskClient;
-import io.dapr.workflows.task.client.DurableTaskGrpcClientBuilder;
 import io.dapr.workflows.task.client.OrchestrationMetadata;
 import io.dapr.workflows.task.exception.TaskFailedException;
 import io.dapr.workflows.task.exception.WorkflowFailureDetails;
@@ -33,14 +32,16 @@ import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
-import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * These integration tests are designed to exercise the core, high-level error-handling features of the Durable Task
  * programming model.
  * <p/>
- * These tests currently require a sidecar process to be running on the local machine (the sidecar is what accepts the
- * client operations and sends invocation instructions to the DurableTaskWorker).
+ * These tests own a Durable Task backend container created from the local image supplied
+ * through the durabletask.backend.image system property.
  */
 @Tag("integration")
 public class ErrorHandlingIT extends IntegrationTestBase {
@@ -55,7 +56,7 @@ public class ErrorHandlingIT extends IntegrationTestBase {
             })
             .buildAndStart();
 
-    DurableTaskClient client = new DurableTaskGrpcClientBuilder().build();
+    DurableTaskClient client = createClient();
     try (worker; client) {
       String instanceId = client.scheduleNewOrchestrationInstance(orchestratorName, 0);
       OrchestrationMetadata instance = client.waitForInstanceCompletion(instanceId, defaultTimeout, true);
@@ -94,7 +95,7 @@ public class ErrorHandlingIT extends IntegrationTestBase {
             })
             .buildAndStart();
 
-    DurableTaskClient client = new DurableTaskGrpcClientBuilder().build();
+    DurableTaskClient client = createClient();
     try (worker; client) {
       String instanceId = client.scheduleNewOrchestrationInstance(orchestratorName, "");
       OrchestrationMetadata instance = client.waitForInstanceCompletion(instanceId, defaultTimeout, true);
@@ -177,7 +178,7 @@ public class ErrorHandlingIT extends IntegrationTestBase {
               throw new RuntimeException(errorMessage);
             })
             .buildAndStart();
-    DurableTaskClient client = new DurableTaskGrpcClientBuilder().build();
+    DurableTaskClient client = createClient();
     try (worker; client) {
       String instanceId = client.scheduleNewOrchestrationInstance(orchestratorName, 1);
       OrchestrationMetadata instance = client.waitForInstanceCompletion(instanceId, defaultTimeout, true);
@@ -296,7 +297,7 @@ public class ErrorHandlingIT extends IntegrationTestBase {
             })
             .buildAndStart();
 
-    DurableTaskClient client = new DurableTaskGrpcClientBuilder().build();
+    DurableTaskClient client = createClient();
     try (worker; client) {
       String instanceId = client.scheduleNewOrchestrationInstance(orchestratorName, "");
       OrchestrationMetadata instance = client.waitForInstanceCompletion(instanceId, defaultTimeout, true);
