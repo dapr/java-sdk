@@ -13,7 +13,6 @@ limitations under the License.
 
 package io.dapr.client;
 
-import com.google.protobuf.ByteString;
 import com.google.protobuf.Empty;
 import io.dapr.client.domain.BatchQueryVectorsRequestAlpha1;
 import io.dapr.client.domain.BatchQueryVectorsResultAlpha1;
@@ -74,17 +73,14 @@ import io.dapr.client.domain.UpsertVectorsResponseAlpha1;
 import io.dapr.client.domain.VectorRecord;
 import io.dapr.client.resiliency.ResiliencyOptions;
 import io.dapr.exceptions.DaprException;
-import io.dapr.internal.exceptions.DaprHttpException;
 import io.dapr.internal.grpc.DaprClientGrpcInterceptors;
 import io.dapr.internal.resiliency.RetryPolicy;
 import io.dapr.internal.resiliency.TimeoutPolicy;
 import io.dapr.serializer.DaprObjectSerializer;
 import io.dapr.utils.TypeRef;
-import io.dapr.v1.DaprBindingsProtos;
 import io.dapr.v1.DaprGrpc;
 import io.dapr.v1.DaprProtos;
 import io.grpc.Channel;
-import io.grpc.Metadata;
 import io.grpc.stub.AbstractStub;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -101,10 +97,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.function.Function;
-
-import static io.dapr.internal.exceptions.DaprHttpException.isSuccessfulHttpStatusCode;
-import static io.dapr.internal.exceptions.DaprHttpException.isValidHttpStatusCode;
-import static io.dapr.internal.exceptions.DaprHttpException.parseHttpStatusCode;
 
 /**
  * Implementation of the Dapr client combining gRPC and HTTP (when applicable).
@@ -155,6 +147,8 @@ public class DaprClientImpl extends AbstractDaprClient {
   private final DaprVectorClient vectorClient;
 
   private final DaprSearchClient searchClient;
+
+  private final DaprBindingsClient bindingsClient;
 
   /**
    * Default access level constructor, in order to create an instance of this class use io.dapr.client.DaprClientBuilder
@@ -264,6 +258,7 @@ public class DaprClientImpl extends AbstractDaprClient {
     this.stateClient = new DaprStateClient(this.grpcCalls, stateSerializer);
     this.vectorClient = new DaprVectorClient(this.grpcCalls);
     this.searchClient = new DaprSearchClient(this.grpcCalls);
+    this.bindingsClient = new DaprBindingsClient(this.grpcCalls, objectSerializer);
     this.logger = LoggerFactory.getLogger(DaprClientImpl.class);
   }
 
@@ -498,59 +493,7 @@ public class DaprClientImpl extends AbstractDaprClient {
    */
   @Override
   public <T> Mono<T> invokeBinding(InvokeBindingRequest request, TypeRef<T> type) {
-    try {
-      final String name = request.getName();
-      final String operation = request.getOperation();
-      final Object data = request.getData();
-      final Map<String, String> metadata = request.getMetadata();
-      if (name == null || name.trim().isEmpty()) {
-        throw new IllegalArgumentException("Binding name cannot be null or empty.");
-      }
-
-      if (operation == null || operation.trim().isEmpty()) {
-        throw new IllegalArgumentException("Binding operation cannot be null or empty.");
-      }
-
-      byte[] byteData = objectSerializer.serialize(data);
-      DaprBindingsProtos.InvokeBindingRequest.Builder builder = DaprBindingsProtos.InvokeBindingRequest.newBuilder()
-          .setName(name).setOperation(operation);
-      if (byteData != null) {
-        builder.setData(ByteString.copyFrom(byteData));
-      }
-      if (metadata != null) {
-        builder.putAllMetadata(metadata);
-      }
-      DaprBindingsProtos.InvokeBindingRequest envelope = builder.build();
-
-      Metadata responseMetadata = new Metadata();
-      return Mono.deferContextual(
-          context -> grpcCalls.<DaprBindingsProtos.InvokeBindingResponse>createMono(
-              responseMetadata,
-              it -> grpcCalls.intercept(context, m -> responseMetadata.merge(m)).invokeBinding(envelope, it)
-          )
-      ).flatMap(
-          it -> {
-            int httpStatusCode =
-                parseHttpStatusCode(it.getMetadataMap().getOrDefault("statusCode", ""));
-            if (isValidHttpStatusCode(httpStatusCode) && !isSuccessfulHttpStatusCode(httpStatusCode)) {
-              // Exception condition in a successful request.
-              // This is useful to send an exception due to an error from the HTTP binding component.
-              throw DaprException.propagate(new DaprHttpException(httpStatusCode, it.getData().toByteArray()));
-            }
-
-            try {
-              if (type == null) {
-                return Mono.empty();
-              }
-              return Mono.justOrEmpty(objectSerializer.deserialize(it.getData().toByteArray(), type));
-            } catch (IOException e) {
-              throw DaprException.propagate(e);
-            }
-          }
-      );
-    } catch (Exception ex) {
-      return DaprException.wrapMono(ex);
-    }
+    return this.bindingsClient.invokeBinding(request, type);
   }
 
   /**
