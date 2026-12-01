@@ -8,48 +8,76 @@
  * distributed under the License is distributed on an "AS IS" BASIS,
  * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  * See the License for the specific language governing permissions and
-limitations under the License.
-*/
+ * limitations under the License.
+ */
 
-package io.dapr.it.state;
+package io.dapr.it.testcontainers.state;
 
 import com.google.protobuf.ByteString;
 import io.dapr.client.DaprClient;
 import io.dapr.client.domain.State;
-import io.dapr.testcontainers.DaprContainer;
+import io.dapr.it.testcontainers.support.DaprTestEnvironment;
+import io.dapr.testcontainers.Component;
 import io.dapr.v1.CommonProtos;
 import io.dapr.v1.DaprGrpc;
 import io.dapr.v1.DaprStateProtos;
 import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import org.testcontainers.containers.GenericContainer;
 
 import java.util.Collections;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
 
 import static io.dapr.it.TestUtils.assertThrowsDaprException;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
- * Test State GRPC DAPR capabilities using a DAPR instance with an empty service running
+ * Tests state APIs against private Redis and Mongo stores without a callback application.
  */
+@Tag("testcontainers")
 public class GRPCStateClientIT extends AbstractStateClientIT {
 
-  private static DaprContainer dapr;
-  private static DaprClient daprClient;
+  private static final DaprTestEnvironment ENVIRONMENT = DaprTestEnvironment.withoutApplication("grpc-state-it");
+  private DaprClient daprClient;
 
   @BeforeAll
   public static void init() {
-    dapr = daprBuilder("grpc-state-it")
-        .withComponent(redisStateStore(STATE_STORE_NAME))
-        .withComponent(mongoStateStore(MONGO_QUERY_STATE_STORE_NAME));
-    dapr.start();
-    deferStop(dapr);
-    daprClient = newDaprClient(dapr);
+    ENVIRONMENT.withPrerequisite(new GenericContainer<>("redis:7-alpine").withExposedPorts(6379), "redis", List.of(
+        new Component(STATE_STORE_NAME, "state.redis", "v1", Map.of(
+            "redisHost", "redis:6379",
+            "redisPassword", "",
+            "actorStateStore", "true"
+        ))))
+        .withPrerequisite(new GenericContainer<>("mongo:7").withExposedPorts(27017), "mongo", List.of(
+            new Component(QUERY_STATE_STORE, "state.mongodb", "v1", Map.of(
+                "host", "mongo:27017",
+                "databaseName", "local",
+                "collectionName", "testCollection_" + UUID.randomUUID().toString().replace("-", "")
+            ))));
+    ENVIRONMENT.start();
   }
 
   @AfterAll
-  public static void tearDown() throws Exception {
-    daprClient.close();
+  public static void stopEnvironment() {
+    ENVIRONMENT.stop();
+  }
+
+  @BeforeEach
+  public void setup() {
+    daprClient = ENVIRONMENT.clientBuilder().build();
+  }
+
+  @AfterEach
+  public void tearDown() throws Exception {
+    if (daprClient != null) {
+      daprClient.close();
+    }
   }
 
   @Override

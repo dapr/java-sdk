@@ -8,10 +8,10 @@
  * distributed under the License is distributed on an "AS IS" BASIS,
  * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  * See the License for the specific language governing permissions and
-limitations under the License.
-*/
+ * limitations under the License.
+ */
 
-package io.dapr.it.state;
+package io.dapr.it.testcontainers.state;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import io.dapr.client.DaprClient;
@@ -27,7 +27,7 @@ import io.dapr.client.domain.query.Query;
 import io.dapr.client.domain.query.Sorting;
 import io.dapr.client.domain.query.filters.EqFilter;
 import io.dapr.exceptions.DaprException;
-import io.dapr.it.containers.BaseContainerIT;
+import io.dapr.it.state.MyData;
 import org.junit.jupiter.api.Test;
 import reactor.core.publisher.Mono;
 
@@ -37,7 +37,6 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
-import java.util.logging.Logger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -50,9 +49,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * Common test cases for Dapr client (GRPC and HTTP).
  */
-public abstract class AbstractStateClientIT extends BaseContainerIT {
-  private static final Logger logger = Logger.getLogger(AbstractStateClientIT.class.getName());
-  private static final String QUERY_STATE_STORE = MONGO_QUERY_STATE_STORE_NAME;
+public abstract class AbstractStateClientIT {
+  protected static final String STATE_STORE_NAME = "statestore";
+  protected static final String QUERY_STATE_STORE = "mongo-statestore";
 
   @Test
   public void saveAndGetState() {
@@ -508,7 +507,7 @@ public abstract class AbstractStateClientIT extends BaseContainerIT {
 
   @Test
   public void saveUpdateAndGetStateWithEtagAndStateOptionsFirstWrite() {
-    final String stateKey = "keyToBeUpdatedWithEtagAndOptions";
+    final String stateKey = UUID.randomUUID().toString();
 
     //create option with concurrency with first write and consistency of strong
     StateOptions stateOptions = new StateOptions(StateOptions.Consistency.STRONG,
@@ -570,7 +569,7 @@ public abstract class AbstractStateClientIT extends BaseContainerIT {
 
   @Test()
   public void saveUpdateAndGetStateWithEtagAndStateOptionsLastWrite() {
-    final String stateKey = "keyToBeUpdatedWithEtagAndOptions";
+    final String stateKey = UUID.randomUUID().toString();
 
     //create option with concurrency with first write and consistency of strong
     StateOptions stateOptions = new StateOptions(StateOptions.Consistency.STRONG, StateOptions.Concurrency.LAST_WRITE);
@@ -633,7 +632,7 @@ public abstract class AbstractStateClientIT extends BaseContainerIT {
     //create dapr client
     DaprClient daprClient = buildDaprClient();
     //The key use to store the state
-    final String stateKey = "myTKey";
+    final String stateKey = UUID.randomUUID().toString();
 
     //creation of a dummy data
     String data = "my state 3";
@@ -643,7 +642,8 @@ public abstract class AbstractStateClientIT extends BaseContainerIT {
         createState(stateKey, null, null, data));
 
     //create of the deferred call to DAPR to execute the transaction
-    Mono<Void> saveResponse = daprClient.executeStateTransaction(STATE_STORE_NAME, Collections.singletonList(operation));
+    Mono<Void> saveResponse =
+        daprClient.executeStateTransaction(STATE_STORE_NAME, Collections.singletonList(operation));
     //execute the save action
     saveResponse.block();
 
@@ -662,7 +662,8 @@ public abstract class AbstractStateClientIT extends BaseContainerIT {
         TransactionalStateOperation.OperationType.DELETE,
         createState(stateKey, null, null, data));
     //create of the deferred call to DAPR to execute the transaction
-    Mono<Void> deleteResponse = daprClient.executeStateTransaction(STATE_STORE_NAME, Collections.singletonList(operation));
+    Mono<Void> deleteResponse =
+        daprClient.executeStateTransaction(STATE_STORE_NAME, Collections.singletonList(operation));
     //execute the delete action
     deleteResponse.block();
 
@@ -679,7 +680,7 @@ public abstract class AbstractStateClientIT extends BaseContainerIT {
     //create dapr client
     DaprClient daprClient = buildDaprClient();
     //The key use to store the state
-    final String stateKey = "myTKey";
+    final String stateKey = UUID.randomUUID().toString();
 
     //creation of a dummy data
     MyData data = new MyData();
@@ -692,7 +693,8 @@ public abstract class AbstractStateClientIT extends BaseContainerIT {
 
     assertNotNull(daprClient);
     //create of the deferred call to DAPR to execute the transaction
-    Mono<Void> saveResponse = daprClient.executeStateTransaction(STATE_STORE_NAME, Collections.singletonList(operation));
+    Mono<Void> saveResponse =
+        daprClient.executeStateTransaction(STATE_STORE_NAME, Collections.singletonList(operation));
     //execute the save action
     saveResponse.block();
 
@@ -713,7 +715,8 @@ public abstract class AbstractStateClientIT extends BaseContainerIT {
         TransactionalStateOperation.OperationType.DELETE,
         createState(stateKey, null, null, data));
     //create of the deferred call to DAPR to execute the transaction
-    Mono<Void> deleteResponse = daprClient.executeStateTransaction(STATE_STORE_NAME, Collections.singletonList(operation));
+    Mono<Void> deleteResponse =
+        daprClient.executeStateTransaction(STATE_STORE_NAME, Collections.singletonList(operation));
     //execute the delete action
     deleteResponse.block();
 
