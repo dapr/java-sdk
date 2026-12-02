@@ -13,6 +13,7 @@ limitations under the License.
 
 package io.dapr.workflows.task.client;
 
+import io.dapr.durabletask.implementation.protobuf.Orchestration;
 import io.dapr.workflows.task.serialization.DataConverter;
 
 import java.time.Instant;
@@ -26,6 +27,7 @@ public final class NewOrchestrationInstanceOptions {
   private Object input;
   private Instant startTime;
   private String appID; // Target app ID for cross-app workflow routing
+  private Orchestration.WorkflowOrdering ordering;
   private boolean enforceUniqueInstanceId;
 
   /**
@@ -95,6 +97,17 @@ public final class NewOrchestrationInstanceOptions {
   }
 
   /**
+   * Sets the ordering of the new orchestration.
+   *
+   * @param ordering the ordering
+   * @return this {@link NewOrchestrationInstanceOptions} object
+   */
+  public NewOrchestrationInstanceOptions setOrdering(Orchestration.WorkflowOrdering ordering) {
+    this.ordering = ordering;
+    return this;
+  }
+
+  /**
    * Sets whether the instance ID of the new orchestration must be unique.
    * When enabled, scheduling fails with an {@code ALREADY_EXISTS} gRPC status if an orchestration
    * instance with the same ID already exists, regardless of whether that instance is still running
@@ -151,6 +164,15 @@ public final class NewOrchestrationInstanceOptions {
    */
   public String getAppID() {
     return this.appID;
+  }
+
+  /**
+   * Gets the ordering of the new orchestration.
+   *
+   * @return the ordering, or null when the orchestration is unordered
+   */
+  public Orchestration.WorkflowOrdering getOrdering() {
+    return this.ordering;
   }
 
   /**

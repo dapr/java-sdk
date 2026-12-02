@@ -731,6 +731,24 @@ public class DaprWorkflowClientTest {
   }
 
   @Test
+  public void scheduleNewWorkflowWithOrderingOption() {
+    NewWorkflowOptions options = new NewWorkflowOptions()
+        .setOrdering(new WorkflowOrdering("customer-orders", OrderingFailurePolicy.BLOCK));
+
+    client.scheduleNewWorkflow(TestWorkflow.class, options);
+
+    ArgumentCaptor<NewOrchestrationInstanceOptions> captor = ArgumentCaptor.forClass(
+        NewOrchestrationInstanceOptions.class
+    );
+    verify(mockInnerClient, times(1))
+        .scheduleNewOrchestrationInstance(eq(TestWorkflow.class.getCanonicalName()), captor.capture());
+
+    Orchestration.WorkflowOrdering ordering = captor.getValue().getOrdering();
+    assertEquals("customer-orders", ordering.getKey());
+    assertEquals(Orchestration.OrderingFailurePolicy.ORDERING_FAILURE_POLICY_BLOCK, ordering.getOnPredecessorFailure());
+  }
+
+  @Test
   public void terminateWorkflowWithAppId() {
     String expectedInstanceId = "TestWorkflowInstanceId";
     String expectedAppId = "targetApp";

@@ -220,6 +220,10 @@ public final class DurableTaskGrpcClient extends DurableTaskClient {
       builder.setRouter(buildTaskRouter(options.getAppID()));
     }
 
+    if (options.getOrdering() != null) {
+      builder.setOrdering(options.getOrdering());
+    }
+
     Span span = null;
     if (this.tracer != null) {
       span = this.tracer.spanBuilder("create_orchestration:" + orchestratorName)

@@ -13,6 +13,7 @@
 
 package io.dapr.workflows.task;
 
+import io.dapr.durabletask.implementation.protobuf.Orchestration;
 import io.dapr.durabletask.implementation.protobuf.OrchestratorService;
 import io.dapr.durabletask.implementation.protobuf.TaskHubSidecarServiceGrpc;
 import io.dapr.workflows.task.client.DurableTaskClient;
@@ -120,6 +121,16 @@ class DurableTaskGrpcClientScheduleTest {
     assertEquals("myInstance", instanceId);
     assertEquals("myInstance", request.getInstanceId());
     assertTrue(request.getEnforceUniqueInstanceId());
+  }
+
+  @Test
+  void scheduleWithOrderingSetsOrdering() {
+    client.scheduleNewOrchestrationInstance(ORCHESTRATION_NAME, new NewOrchestrationInstanceOptions()
+        .setOrdering(Orchestration.WorkflowOrdering.newBuilder().setKey("customer-orders").build()));
+    assertEquals("customer-orders", capturedRequest.get().getOrdering().getKey());
+
+    client.scheduleNewOrchestrationInstance(ORCHESTRATION_NAME, new NewOrchestrationInstanceOptions());
+    assertFalse(capturedRequest.get().hasOrdering());
   }
 
   @Test
