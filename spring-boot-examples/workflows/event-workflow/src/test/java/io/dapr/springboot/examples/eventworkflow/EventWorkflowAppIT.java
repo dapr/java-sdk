@@ -30,6 +30,7 @@ import org.testcontainers.containers.wait.strategy.Wait;
 
 import java.time.Duration;
 import java.util.UUID;
+import java.util.concurrent.TimeoutException;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -71,7 +72,7 @@ class EventWorkflowAppIT {
   }
 
   @Test
-  void testOrderCompletedByPaymentEvent() {
+  void testOrderCompletedByPaymentEvent() throws TimeoutException {
     String orderId = UUID.randomUUID().toString();
 
     client.post()
@@ -94,7 +95,11 @@ class EventWorkflowAppIT {
     await().atMost(Duration.ofSeconds(30))
         .until(() -> statusOf(orderId), s -> OrderStatus.COMPLETED.equals(s));
 
-    WorkflowState workflowState = daprWorkflowClient.getWorkflowState(orderId, true);
+    // The workflow publishes the COMPLETED status from an activity before it
+    // completes, so the status store can already say COMPLETED while the
+    // workflow itself is still RUNNING. Wait for the workflow to complete
+    // instead of reading its state once.
+    WorkflowState workflowState = daprWorkflowClient.waitForWorkflowCompletion(orderId, Duration.ofSeconds(30), true);
     assertNotNull(workflowState);
     assertEquals(WorkflowRuntimeStatus.COMPLETED, workflowState.getRuntimeStatus());
     assertEquals(OrderStatus.COMPLETED, workflowState.readOutputAs(OrderStatus.class).getStatus());
