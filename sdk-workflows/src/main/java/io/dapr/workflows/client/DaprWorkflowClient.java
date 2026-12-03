@@ -838,6 +838,10 @@ public class DaprWorkflowClient implements AutoCloseable {
       instanceOptions.setAppID(options.getAppId());
     }
 
+    if (options.getOrdering() != null) {
+      instanceOptions.setOrdering(options.getOrdering().toProto());
+    }
+
     return instanceOptions;
   }
 
