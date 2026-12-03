@@ -36,6 +36,7 @@ import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -137,8 +138,15 @@ class DaprTestEnvironmentIT {
           .withFilter("label", List.of(LABEL + "=" + environment.identity())).exec().get(0);
       assertEquals(5, DockerClientFactory.instance().client().inspectNetworkCmd()
           .withNetworkId(network.getId()).exec().getContainers().size());
+      // Resolve the environment's network by ID instead of taking whichever
+      // entry comes first, and fail with a clear message if Docker reports no
+      // aliases for it (seen once in CI as a NullPointerException).
       var kafkaNetwork = DockerClientFactory.instance().client().inspectContainerCmd(kafka.getContainerId())
-          .exec().getNetworkSettings().getNetworks().values().iterator().next();
+          .exec().getNetworkSettings().getNetworks().values().stream()
+          .filter(n -> network.getId().equals(n.getNetworkID()))
+          .findFirst()
+          .orElseThrow(() -> new AssertionError("kafka is not attached to the environment network"));
+      assertNotNull(kafkaNetwork.getAliases());
       assertTrue(kafkaNetwork.getAliases().contains("kafka"));
       assertTrue(kafka.getEnvMap().containsKey("KAFKA_NUM_PARTITIONS"));
       assertEquals("1", kafka.getEnvMap().get("KAFKA_NUM_PARTITIONS"));
