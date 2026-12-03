@@ -266,6 +266,10 @@
                 <!-- Remove pre-migration classes left by incremental builds before Failsafe discovery. -->
                 <delete>
                   <fileset dir="${project.build.testOutputDirectory}" erroronmissingdir="false">
+                    <include name="io/dapr/it/resiliency/WaitForSidecarIT.class"/>
+                    <include name="io/dapr/it/resiliency/WaitForSidecarIT$*.class"/>
+                    <include name="io/dapr/it/resiliency/SdkResiliencyIT.class"/>
+                    <include name="io/dapr/it/resiliency/SdkResiliencyIT$*.class"/>
                     <include name="io/dapr/it/api/ApiIT.class"/>
                     <include name="io/dapr/it/api/ApiIT$*.class"/>
                     <include name="io/dapr/it/secrets/SecretsClientIT.class"/>
