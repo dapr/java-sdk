@@ -71,11 +71,6 @@ abstract class AbstractDaprClient implements DaprClient, DaprPreviewClient {
   protected static final ObjectMapper JSON_REQUEST_MAPPER = new ObjectMapper();
 
   /**
-   * A utility class for serialize and deserialize the transient objects.
-   */
-  protected DaprObjectSerializer objectSerializer;
-
-  /**
    * A utility class for serialize and deserialize state objects.
    */
   protected DaprObjectSerializer stateSerializer;
@@ -83,14 +78,10 @@ abstract class AbstractDaprClient implements DaprClient, DaprPreviewClient {
   /**
    * Common constructor for implementations of this class.
    *
-   * @param objectSerializer Serializer for transient request/response objects.
-   * @param stateSerializer  Serializer for state objects.
+   * @param stateSerializer Serializer for state objects.
    * @see DaprClientBuilder
    */
-  AbstractDaprClient(
-      DaprObjectSerializer objectSerializer,
-      DaprObjectSerializer stateSerializer) {
-    this.objectSerializer = objectSerializer;
+  AbstractDaprClient(DaprObjectSerializer stateSerializer) {
     this.stateSerializer = stateSerializer;
   }
 
