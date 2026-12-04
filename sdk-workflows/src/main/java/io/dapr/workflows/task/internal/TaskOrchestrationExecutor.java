@@ -186,6 +186,12 @@ public final class TaskOrchestrationExecutor {
       // The orchestrator threw an unhandled exception - fail it
       // TODO: What's the right way to log this?
       logger.warning("The orchestrator failed with an unhandled exception: " + e);
+      if (context.detachedReplayFailed && context.isComplete) {
+        // The workflow completed before the recorded detached workflow was checked, for example because it
+        // schedules one and then completes. The replay failure replaces that completion.
+        context.pendingActions.clear();
+        context.isComplete = false;
+      }
       context.fail(new WorkflowFailureDetails(e));
     }
 
@@ -214,6 +220,11 @@ public final class TaskOrchestrationExecutor {
     private boolean isSuspended;
     private boolean isReplaying = true;
     private int newUuidCounter;
+    private int defaultDetachedWorkflowCounter;
+    private int detachedCallIndex;
+    private boolean detachedReplayFailed;
+    private final List<HistoryEvents.HistoryEvent> recordedDetachedEvents = new ArrayList<>();
+    private final Set<Integer> retiredDetachedEventIds = new HashSet<>();
     private String appId;
 
     // LinkedHashMap to maintain insertion order when returning the list of pending actions
@@ -245,6 +256,16 @@ public final class TaskOrchestrationExecutor {
                            @Nullable PropagatedHistory propagatedHistory) {
       this.historyEventPlayer = new OrchestrationHistoryIterator(pastEvents, newEvents);
       this.propagatedHistory = propagatedHistory;
+      for (HistoryEvents.HistoryEvent e : pastEvents) {
+        // A repeated event ID is a duplicate left by a worker that sent the spawn twice. Only the first
+        // one stands for a call.
+        if (e.hasDetachedWorkflowInstanceCreated()
+            && (this.recordedDetachedEvents.isEmpty()
+            || this.recordedDetachedEvents.get(this.recordedDetachedEvents.size() - 1).getEventId()
+            < e.getEventId())) {
+          this.recordedDetachedEvents.add(e);
+        }
+      }
     }
 
     @Override
@@ -666,6 +687,84 @@ public final class TaskOrchestrationExecutor {
               .setInstanceId(firstChildInstanceId).build());
 
       return this.createAppropriateTask(taskFactory, options, retryTimerOriginSetter);
+    }
+
+    @Override
+    public String scheduleNewDetachedWorkflow(
+        String name,
+        @Nullable Object input,
+        @Nullable String instanceId,
+        @Nullable Instant startTime,
+        @Nullable WorkflowTaskOptions options) {
+      Helpers.throwIfOrchestratorComplete(this.isComplete);
+      Helpers.throwIfArgumentNullOrWhiteSpace(name, "name");
+
+      if (input instanceof WorkflowTaskOptions) {
+        throw new IllegalArgumentException("WorkflowTaskOptions cannot be used as an input. "
+            + "Did you call the wrong method overload?");
+      }
+      if (instanceId != null && instanceId.isBlank()) {
+        throw new IllegalArgumentException("instanceId must not be empty. Pass null to generate one.");
+      }
+      if (options != null
+          && (options.hasRetryPolicy() || options.hasRetryHandler() || options.hasHistoryPropagationScope())) {
+        throw new IllegalArgumentException("Detached workflows do not support retries or history propagation.");
+      }
+
+      if (instanceId == null) {
+        instanceId = this.instanceId + "-" + this.defaultDetachedWorkflowCounter++;
+      }
+      // On replay this spawn already happened, so return the instance ID recorded in history instead of the
+      // one computed above. They differ when this workflow was rerun, because a rerun replays under a new
+      // instance ID.
+      //
+      // A recorded spawn whose event ID is still ahead of this call belongs to a later call: the spawn in
+      // between is missing from history because its dispatch failed and is being retried, so this call is
+      // still new.
+      boolean replayed = this.detachedCallIndex < this.recordedDetachedEvents.size()
+          && this.recordedDetachedEvents.get(this.detachedCallIndex).getEventId() <= this.sequenceNumber;
+      if (replayed) {
+        instanceId = this.recordedDetachedEvents.get(this.detachedCallIndex)
+            .getDetachedWorkflowInstanceCreated().getInstanceId();
+      }
+
+      OrchestratorActions.CreateDetachedWorkflowAction.Builder createDetachedBuilder =
+          OrchestratorActions.CreateDetachedWorkflowAction.newBuilder().setName(name).setInstanceId(instanceId);
+      String serializedInput = this.dataConverter.serialize(input);
+      if (serializedInput != null) {
+        createDetachedBuilder.setInput(StringValue.of(serializedInput));
+      }
+      if (startTime != null) {
+        createDetachedBuilder.setScheduledStartTimestamp(DataConverter.getTimestampFromInstant(startTime));
+      }
+
+      int id = this.sequenceNumber++;
+      OrchestratorActions.WorkflowAction.Builder actionBuilder = OrchestratorActions.WorkflowAction
+          .newBuilder()
+          .setId(id)
+          .setCreateDetachedWorkflow(createDetachedBuilder);
+      if (hasSourceAppId()) {
+        Orchestration.TaskRouter.Builder actionRouterBuilder = Orchestration.TaskRouter.newBuilder()
+            .setSourceAppID(this.appId);
+        if (hasTargetAppId(options)) {
+          actionRouterBuilder.setTargetAppID(options.getAppId());
+        }
+        actionBuilder.setRouter(actionRouterBuilder.build());
+      }
+      this.pendingActions.put(id, actionBuilder.build());
+      // Advanced only once the spawn is queued, so a call that throws does not shift later calls
+      // onto the wrong recorded ID.
+      if (replayed) {
+        this.detachedCallIndex++;
+      }
+
+      if (!this.isReplaying) {
+        final String detachedInstanceId = instanceId;
+        this.logger.fine(() -> String.format(
+            "%s: scheduling detached workflow '%s' (#%d) with instance ID '%s'",
+            this.instanceId, name, id, detachedInstanceId));
+      }
+      return instanceId;
     }
 
     private <V> Task<V> createAppropriateTask(
@@ -1104,6 +1203,53 @@ public final class TaskOrchestrationExecutor {
       this.pendingActions.remove(taskId);
     }
 
+    private void handleDetachedWorkflowCreated(HistoryEvents.HistoryEvent e) {
+      int taskId = e.getEventId();
+      // A second event for an event ID that already matched is a duplicate, see the constructor.
+      if (this.retiredDetachedEventIds.contains(taskId)) {
+        return;
+      }
+      String recordedInstanceId = e.getDetachedWorkflowInstanceCreated().getInstanceId();
+      // Empty in histories written before the name was recorded.
+      String recordedName = e.getDetachedWorkflowInstanceCreated().getName();
+      OrchestratorActions.WorkflowAction taskAction = this.pendingActions.get(taskId);
+      if (taskAction == null || !taskAction.hasCreateDetachedWorkflow()) {
+        // Tolerate pre-upgrade histories that lack a synthetic optional timer emitted
+        // by indefinite WaitForExternalEvent calls.
+        if (this.dropOptionalExternalEventTimerAt(taskId)) {
+          taskAction = this.pendingActions.get(taskId);
+        }
+      }
+      boolean scheduled = taskAction != null && taskAction.hasCreateDetachedWorkflow();
+      // On replay the instance ID always matches, because the call returned the recorded one. The name is
+      // what still tells a changed call apart.
+      if (scheduled
+          && taskAction.getCreateDetachedWorkflow().getInstanceId().equals(recordedInstanceId)
+          && (recordedName.isEmpty() || taskAction.getCreateDetachedWorkflow().getName().equals(recordedName))) {
+        this.pendingActions.remove(taskId);
+        this.retiredDetachedEventIds.add(taskId);
+        return;
+      }
+
+      if (scheduled) {
+        // History contradicts this spawn, so it must not be sent.
+        this.pendingActions.remove(taskId);
+      }
+      this.detachedReplayFailed = true;
+      throw new NonDeterministicOrchestratorException(String.format(
+          "Non-deterministic orchestrator detected: a history event scheduling a detached workflow with "
+              + "sequence ID %d, name '%s' and instance ID '%s' was replayed but the current orchestrator "
+              + "implementation %s. "
+              + "Was a change made to the orchestrator code after this instance had already started running?",
+          taskId,
+          recordedName,
+          recordedInstanceId,
+          scheduled
+              ? "scheduled workflow '" + taskAction.getCreateDetachedWorkflow().getName() + "' with instance ID '"
+                  + taskAction.getCreateDetachedWorkflow().getInstanceId() + "' instead"
+              : "didn't actually schedule this detached workflow"));
+    }
+
     private void handleSubOrchestrationCompleted(HistoryEvents.HistoryEvent e) {
       HistoryEvents.ChildWorkflowInstanceCompletedEvent subOrchestrationInstanceCompletedEvent =
           e.getChildWorkflowInstanceCompleted();
@@ -1264,6 +1410,11 @@ public final class TaskOrchestrationExecutor {
      */
     private boolean pendingActionsOnlyObsoleteEventTimers() {
       for (OrchestratorActions.WorkflowAction action : this.pendingActions.values()) {
+        // A detached workflow is fire-and-forget: nothing comes back for it, so it must not keep
+        // the workflow from completing.
+        if (action.hasCreateDetachedWorkflow()) {
+          continue;
+        }
         if (!action.hasCreateTimer() || !action.getCreateTimer().hasExternalEvent()) {
           return false;
         }
@@ -1371,6 +1522,9 @@ public final class TaskOrchestrationExecutor {
             break;
           case CHILDWORKFLOWINSTANCECOMPLETED:
             this.handleSubOrchestrationCompleted(e);
+            break;
+          case DETACHEDWORKFLOWINSTANCECREATED:
+            this.handleDetachedWorkflowCreated(e);
             break;
           case CHILDWORKFLOWINSTANCEFAILED:
             this.handleSubOrchestrationFailed(e);
@@ -1666,6 +1820,10 @@ public final class TaskOrchestrationExecutor {
           this.getChildTask().await();
         } catch (OrchestratorBlockedException ex) {
           throw ex;
+        } catch (NonDeterministicOrchestratorException ex) {
+          if (ContextImplTask.this.detachedReplayFailed) {
+            throw ex;
+          }
         } catch (Exception ignored) {
           // ignore the exception from previous child tasks.
           // Only needs to return result from the last child task, which is on next line.
@@ -1845,6 +2003,11 @@ public final class TaskOrchestrationExecutor {
           return ContextImplTask.this.processNextEvent();
         } catch (OrchestratorBlockedException | ContinueAsNewInterruption exception) {
           throw exception;
+        } catch (NonDeterministicOrchestratorException exception) {
+          // A detached spawn that history contradicts must fail the workflow rather than be ignored.
+          if (ContextImplTask.this.detachedReplayFailed) {
+            throw exception;
+          }
         } catch (Exception e) {
           // ignore
           //
