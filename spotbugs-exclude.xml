@@ -9,6 +9,11 @@
         <Package name="io.dapr.durabletask.implementation.protobuf"/>
     </Match>
 
+    <!--Ignoring auto-generated protobuf and gRPC code in sdk-tests-->
+    <Match>
+        <Class name="~io\.dapr\.it\.MethodInvokeService(Protos|Grpc)(\$.*)?"/>
+    </Match>
+
     <!--Temporarily ignoring checking after upgrade to new spotbugs version-->
     <Match>
         <Package name="~io\.dapr.*"/>
