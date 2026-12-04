@@ -238,7 +238,7 @@ public class DaprClientImpl extends AbstractDaprClient {
       TimeoutPolicy timeoutPolicy,
       RetryPolicy retryPolicy,
       String daprApiToken) {
-    super(objectSerializer, stateSerializer);
+    super(stateSerializer);
     this.channel = channel;
     this.httpClient = httpClient;
     this.grpcInterceptors = new DaprClientGrpcInterceptors(daprApiToken, timeoutPolicy);
