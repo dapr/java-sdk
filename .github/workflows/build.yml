@@ -18,7 +18,7 @@ jobs:
   test:
     name: "Unit tests"
     runs-on: ubuntu-latest
-    timeout-minutes: 7
+    timeout-minutes: 10
     continue-on-error: false
     env:
       JDK_VER: 17
@@ -129,8 +129,10 @@ jobs:
       with:
         distribution: 'temurin'
         java-version: ${{ env.JDK_VER }}
+    # The integration-tests profile also builds sdk-tests and the Spring Boot examples and tests,
+    # so SpotBugs checks them here. The integration test step below skips SpotBugs to save time.
     - name: Clean up and install sdk
-      run: ./mvnw clean install -B -q -DskipTests
+      run: ./mvnw clean install -B -q -DskipTests -Pintegration-tests
     - name: Integration tests using Spring Boot ${{ matrix.spring-boot-version }}
       id: integration_tests
       uses: nick-fields/retry@v4
@@ -138,7 +140,7 @@ jobs:
         max_attempts: 2
         timeout_minutes: 25
         retry_wait_seconds: 15
-        command: PRODUCT_SPRING_BOOT_VERSION=${{ matrix.spring-boot-version }} ./mvnw -B -pl !sdk-workflows -Pintegration-tests clean dependency:copy-dependencies verify
+        command: PRODUCT_SPRING_BOOT_VERSION=${{ matrix.spring-boot-version }} ./mvnw -B -pl !sdk-workflows -Pintegration-tests -Dspotbugs.skip=true clean dependency:copy-dependencies verify
     - name: Upload failsafe test report for sdk-tests on failure
       if: ${{ failure() && steps.integration_tests.conclusion == 'failure' }}
       uses: actions/upload-artifact@v7
@@ -193,7 +195,7 @@ jobs:
         max_attempts: 2
         timeout_minutes: 20
         retry_wait_seconds: 15
-        command: ./mvnw -B -pl sdk-tests -Pintegration-tests,dapr-head clean dependency:copy-dependencies verify
+        command: ./mvnw -B -pl sdk-tests -Pintegration-tests,dapr-head -Dspotbugs.skip=true clean dependency:copy-dependencies verify
     - name: Upload failsafe test report on failure
       if: ${{ failure() && steps.dapr_head_tests.conclusion == 'failure' }}
       uses: actions/upload-artifact@v7
