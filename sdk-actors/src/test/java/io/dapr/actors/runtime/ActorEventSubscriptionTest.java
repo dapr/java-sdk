@@ -34,9 +34,14 @@ import java.time.Duration;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -213,16 +218,53 @@ public class ActorEventSubscriptionTest {
 
   @Test
   public void closeWaitsForInFlightCallbacks() throws Exception {
-    runtime.registerActor(SlowActorImpl.class);
+    CountDownLatch callbackStarted = new CountDownLatch(1);
+    CountDownLatch releaseCallback = new CountDownLatch(1);
+    runtime.registerActor(SlowActorImpl.class, (context, id) -> new SlowActorImpl(context, id) {
+      @Override
+      public String slow() {
+        callbackStarted.countDown();
+        try {
+          if (!releaseCallback.await(10, TimeUnit.SECONDS)) {
+            throw new IllegalStateException("Test did not release the actor callback");
+          }
+        } catch (InterruptedException e) {
+          Thread.currentThread().interrupt();
+          throw new IllegalStateException("Actor callback interrupted", e);
+        }
+        return "done";
+      }
+    });
     runtime.getConfig().setDrainOngoingCallTimeout(Duration.ofSeconds(5));
     Stream stream = subscribe(Duration.ofSeconds(10));
     stream.next();
     stream.send(ACK);
 
-    stream.send(ActorEventDispatcherTest.invoke("slow", "SlowActor", "slow"));
-    subscription.close();
+    ExecutorService closer = Executors.newSingleThreadExecutor();
+    try {
+      stream.send(ActorEventDispatcherTest.invoke("slow", "SlowActor", "slow"));
+      assertTrue(callbackStarted.await(5, TimeUnit.SECONDS), "Actor callback did not start");
 
-    assertEquals("slow", stream.next().getInvokeResponse().getId());
+      CountDownLatch closeStarted = new CountDownLatch(1);
+      Future<?> closed = closer.submit(() -> {
+        closeStarted.countDown();
+        subscription.close();
+      });
+      assertTrue(closeStarted.await(5, TimeUnit.SECONDS), "Subscription close did not start");
+      // The callback stays in flight until this test releases it, regardless of thread scheduling.
+      assertThrows(TimeoutException.class, () -> closed.get(100, TimeUnit.MILLISECONDS),
+          "Close returned before the in-flight callback was released");
+
+      releaseCallback.countDown();
+      closed.get(5, TimeUnit.SECONDS);
+      SubscribeActorEventsRequestAlpha1 response = stream.next();
+      assertTrue(response.hasInvokeResponse(), response.toString());
+      assertEquals("slow", response.getInvokeResponse().getId());
+    } finally {
+      releaseCallback.countDown();
+      closer.shutdownNow();
+      assertTrue(closer.awaitTermination(5, TimeUnit.SECONDS), "Subscription closer did not terminate");
+    }
   }
 
   @Test

@@ -37,7 +37,7 @@ public class MyActorTestUtils {
    * @param methodName name of the method to be counted
    * @return number of successful invocations of reminder
    */
-  static int countMethodCalls(List<MethodEntryTracker> logs, String methodName) {
+  public static int countMethodCalls(List<MethodEntryTracker> logs, String methodName) {
     // Counts number of times reminder is invoked.
     // Events for each actor method call include "enter" and "exit" calls, so they are divided by 2.
     List<MethodEntryTracker> calls =
@@ -53,7 +53,7 @@ public class MyActorTestUtils {
    * @param methodName name of the method to be validated
    * @param message expected message
    */
-  static void validateMessageContent(List<MethodEntryTracker> logs, String methodName, String message) {
+  public static void validateMessageContent(List<MethodEntryTracker> logs, String methodName, String message) {
     List<MethodEntryTracker> calls =
             logs.stream().filter(x -> x.getMethodName().equals(methodName)).collect(Collectors.toList());
     for (MethodEntryTracker m : calls) {
@@ -67,7 +67,7 @@ public class MyActorTestUtils {
    * @param methodName name of the method to be validated.
    * @param minimum minimum number of entries.
    */
-  static void validateMethodCalls(List<MethodEntryTracker> logs, String methodName, int minimum) {
+  public static void validateMethodCalls(List<MethodEntryTracker> logs, String methodName, int minimum) {
     int callsCount = countMethodCalls(logs, methodName);
     assertTrue(callsCount >= minimum);
   }
@@ -77,7 +77,7 @@ public class MyActorTestUtils {
    * @param proxy Actor proxy for the actor.
    * @return List of call log.
    */
-  static List<MethodEntryTracker> fetchMethodCallLogs(ActorProxy proxy) {
+  public static List<MethodEntryTracker> fetchMethodCallLogs(ActorProxy proxy) {
     ArrayList<String> logs = proxy.invokeMethod("getCallLog", ArrayList.class).block();
     ArrayList<MethodEntryTracker> trackers = new ArrayList<MethodEntryTracker>();
     for(String t : logs) {

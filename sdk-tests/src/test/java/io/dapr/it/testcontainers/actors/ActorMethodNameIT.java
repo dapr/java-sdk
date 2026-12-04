@@ -8,53 +8,60 @@
  * distributed under the License is distributed on an "AS IS" BASIS,
  * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  * See the License for the specific language governing permissions and
-limitations under the License.
-*/
+ * limitations under the License.
+ */
 
-package io.dapr.it.actors;
+package io.dapr.it.testcontainers.actors;
 
 import io.dapr.actors.ActorId;
 import io.dapr.actors.client.ActorClient;
 import io.dapr.actors.client.ActorProxy;
 import io.dapr.actors.client.ActorProxyBuilder;
-import io.dapr.it.AppRun;
-import io.dapr.it.actors.app.MyActor;
-import io.dapr.it.actors.app.MyActorService;
-import io.dapr.it.containers.BaseContainerIT;
-import io.dapr.testcontainers.DaprContainer;
+import io.dapr.it.testcontainers.actors.app.MyActor;
+import io.dapr.it.testcontainers.actors.app.MyActorService;
+import io.dapr.it.testcontainers.support.DaprTestEnvironment;
+import io.dapr.testcontainers.Component;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.testcontainers.containers.GenericContainer;
+
+import java.util.List;
+import java.util.Map;
 
 import static io.dapr.it.Retry.callWithRetry;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-public class ActorMethodNameIT extends BaseContainerIT {
+@Tag("testcontainers")
+public class ActorMethodNameIT {
 
   private static Logger logger = LoggerFactory.getLogger(ActorMethodNameIT.class);
 
-  private static DaprContainer dapr;
-  private static AppRun app;
+  private static final DaprTestEnvironment ENVIRONMENT = DaprTestEnvironment.forHttpActors(
+      "actor-method-name-it", MyActorService.class, "MyActorTest", "MyActorBinaryTest", "MyActorObjectTest")
+      .withPrerequisite(new GenericContainer<>("redis:7-alpine").withExposedPorts(6379), "redis", List.of(
+          new Component("statestore", "state.redis", "v1", Map.of(
+              "redisHost", "redis:6379", "redisPassword", "", "actorStateStore", "true"))));
   private static ActorClient actorClient;
 
   @BeforeAll
   public static void start() throws Exception {
-    var pair = startAppAndAttach(
-        "actor-method-name-it",
-        MyActorService.class,
-        AppRun.AppProtocol.HTTP,
-        appPort -> {
-          DaprContainer d = daprBuilder("actor-method-name-it")
-              .withAppPort(appPort)
-              .withAppChannelAddress("host.testcontainers.internal")
-              .withComponent(redisStateStore(STATE_STORE_NAME));
-          return d;
-        });
-    dapr = pair.dapr();
-    app = pair.app();
-    actorClient = newActorClient(dapr);
-    waitForActorsReady(dapr);
+    ENVIRONMENT.start();
+    actorClient = ENVIRONMENT.actorClient();
+  }
+
+  @AfterAll
+  public static void stop() {
+    try {
+      if (actorClient != null) {
+        actorClient.close();
+      }
+    } finally {
+      ENVIRONMENT.stop();
+    }
   }
 
   @Test
