@@ -186,6 +186,12 @@ public final class TaskOrchestrationExecutor {
       // The orchestrator threw an unhandled exception - fail it
       // TODO: What's the right way to log this?
       logger.warning("The orchestrator failed with an unhandled exception: " + e);
+      if (context.detachedReplayFailed && context.isComplete) {
+        // The workflow completed before the recorded detached workflow was checked, for example because it
+        // schedules one and then completes. The replay failure replaces that completion.
+        context.pendingActions.clear();
+        context.isComplete = false;
+      }
       context.fail(new WorkflowFailureDetails(e));
     }
 
@@ -217,7 +223,8 @@ public final class TaskOrchestrationExecutor {
     private int defaultDetachedWorkflowCounter;
     private int detachedCallIndex;
     private boolean detachedReplayFailed;
-    private final List<String> recordedDetachedInstanceIds = new ArrayList<>();
+    private final List<HistoryEvents.HistoryEvent> recordedDetachedEvents = new ArrayList<>();
+    private final Set<Integer> retiredDetachedEventIds = new HashSet<>();
     private String appId;
 
     // LinkedHashMap to maintain insertion order when returning the list of pending actions
@@ -250,8 +257,13 @@ public final class TaskOrchestrationExecutor {
       this.historyEventPlayer = new OrchestrationHistoryIterator(pastEvents, newEvents);
       this.propagatedHistory = propagatedHistory;
       for (HistoryEvents.HistoryEvent e : pastEvents) {
-        if (e.hasDetachedWorkflowInstanceCreated()) {
-          this.recordedDetachedInstanceIds.add(e.getDetachedWorkflowInstanceCreated().getInstanceId());
+        // A repeated event ID is a duplicate left by a worker that sent the spawn twice. Only the first
+        // one stands for a call.
+        if (e.hasDetachedWorkflowInstanceCreated()
+            && (this.recordedDetachedEvents.isEmpty()
+            || this.recordedDetachedEvents.get(this.recordedDetachedEvents.size() - 1).getEventId()
+            < e.getEventId())) {
+          this.recordedDetachedEvents.add(e);
         }
       }
     }
@@ -705,8 +717,15 @@ public final class TaskOrchestrationExecutor {
       // On replay this spawn already happened, so return the instance ID recorded in history instead of the
       // one computed above. They differ when this workflow was rerun, because a rerun replays under a new
       // instance ID.
-      if (this.detachedCallIndex < this.recordedDetachedInstanceIds.size()) {
-        instanceId = this.recordedDetachedInstanceIds.get(this.detachedCallIndex);
+      //
+      // A recorded spawn whose event ID is still ahead of this call belongs to a later call: the spawn in
+      // between is missing from history because its dispatch failed and is being retried, so this call is
+      // still new.
+      boolean replayed = this.detachedCallIndex < this.recordedDetachedEvents.size()
+          && this.recordedDetachedEvents.get(this.detachedCallIndex).getEventId() <= this.sequenceNumber;
+      if (replayed) {
+        instanceId = this.recordedDetachedEvents.get(this.detachedCallIndex)
+            .getDetachedWorkflowInstanceCreated().getInstanceId();
       }
 
       OrchestratorActions.CreateDetachedWorkflowAction.Builder createDetachedBuilder =
@@ -735,7 +754,9 @@ public final class TaskOrchestrationExecutor {
       this.pendingActions.put(id, actionBuilder.build());
       // Advanced only once the spawn is queued, so a call that throws does not shift later calls
       // onto the wrong recorded ID.
-      this.detachedCallIndex++;
+      if (replayed) {
+        this.detachedCallIndex++;
+      }
 
       if (!this.isReplaying) {
         final String detachedInstanceId = instanceId;
@@ -1184,6 +1205,10 @@ public final class TaskOrchestrationExecutor {
 
     private void handleDetachedWorkflowCreated(HistoryEvents.HistoryEvent e) {
       int taskId = e.getEventId();
+      // A second event for an event ID that already matched is a duplicate, see the constructor.
+      if (this.retiredDetachedEventIds.contains(taskId)) {
+        return;
+      }
       String recordedInstanceId = e.getDetachedWorkflowInstanceCreated().getInstanceId();
       // Empty in histories written before the name was recorded.
       String recordedName = e.getDetachedWorkflowInstanceCreated().getName();
@@ -1202,6 +1227,7 @@ public final class TaskOrchestrationExecutor {
           && taskAction.getCreateDetachedWorkflow().getInstanceId().equals(recordedInstanceId)
           && (recordedName.isEmpty() || taskAction.getCreateDetachedWorkflow().getName().equals(recordedName))) {
         this.pendingActions.remove(taskId);
+        this.retiredDetachedEventIds.add(taskId);
         return;
       }
 

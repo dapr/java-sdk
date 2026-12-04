@@ -598,7 +598,7 @@ timeout_seconds: 30
 -->
 
 ```sh
-dapr run --app-id detachedworkflowworker --resources-path ./components/workflows --dapr-grpc-port 50005 -- java -jar target/dapr-java-sdk-examples-exec.jar io.dapr.examples.workflows.detached.DemoDetachedWorkflowWorker 50005
+dapr run --app-id detachedworkflowworker --resources-path ./components/workflows --dapr-grpc-port 50008 -- java -jar target/dapr-java-sdk-examples-exec.jar io.dapr.examples.workflows.detached.DemoDetachedWorkflowWorker 50008
 ```
 
 <!-- END_STEP -->
@@ -612,7 +612,7 @@ expected_stdout_lines:
 timeout_seconds: 30
 -->
 ```sh
-java -jar target/dapr-java-sdk-examples-exec.jar io.dapr.examples.workflows.detached.DemoDetachedWorkflowClient 50005
+java -jar target/dapr-java-sdk-examples-exec.jar io.dapr.examples.workflows.detached.DemoDetachedWorkflowClient 50008
 dapr stop --app-id detachedworkflowworker
 ```
 

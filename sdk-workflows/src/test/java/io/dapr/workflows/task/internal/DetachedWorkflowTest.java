@@ -213,6 +213,61 @@ class DetachedWorkflowTest {
     assertTrue(completion(result).getFailureDetails().getErrorMessage().contains("Audit"));
   }
 
+  @Test
+  void failsOnADifferentWorkflowNameEvenAfterTheWorkflowCompleted() {
+    List<HistoryEvents.HistoryEvent> past = new ArrayList<>(started("parent-1"));
+    past.add(detachedCreated(0, "detached-1").toBuilder()
+        .setDetachedWorkflowInstanceCreated(HistoryEvents.DetachedWorkflowInstanceCreatedEvent.newBuilder()
+            .setInstanceId("detached-1")
+            .setName("Notify")
+            .build())
+        .build());
+
+    TaskOrchestratorResult result = run(null, ctx -> {
+      ctx.scheduleNewDetachedWorkflow("Audit", null, "detached-1");
+      ctx.complete("done");
+    }, past, List.of());
+
+    assertNonDeterministic(result, "Notify");
+    assertEquals(1, result.getActions().size(), "only the failure must be sent");
+  }
+
+  @Test
+  void keepsACallNewWhenItsEventIsMissingFromHistory() {
+    // The first spawn's dispatch failed, so only the second one (event ID 1) was recorded.
+    List<HistoryEvents.HistoryEvent> past = new ArrayList<>(started("parent-1"));
+    past.add(detachedCreated(1, "parent-1-1"));
+
+    List<String> ids = new ArrayList<>();
+    TaskOrchestratorResult result = run(null, ctx -> {
+      ids.clear();
+      ids.add(ctx.scheduleNewDetachedWorkflow("Detached"));
+      ids.add(ctx.scheduleNewDetachedWorkflow("Detached"));
+      ctx.callActivity("After", null, String.class).await();
+    }, past, List.of());
+
+    assertEquals(List.of("parent-1-0", "parent-1-1"), ids);
+    assertEquals(List.of("parent-1-0"), spawnedInstanceIds(result));
+  }
+
+  @Test
+  void ignoresADuplicateEventForTheSameEventId() {
+    List<HistoryEvents.HistoryEvent> past = new ArrayList<>(started("rerun"));
+    past.add(detachedCreated(0, "original-0"));
+    past.add(detachedCreated(0, "duplicate"));
+    past.add(detachedCreated(1, "original-1"));
+
+    List<String> ids = new ArrayList<>();
+    run(null, ctx -> {
+      ids.clear();
+      ids.add(ctx.scheduleNewDetachedWorkflow("Detached"));
+      ids.add(ctx.scheduleNewDetachedWorkflow("Detached"));
+      ctx.callActivity("After", null, String.class).await();
+    }, past, List.of());
+
+    assertEquals(List.of("original-0", "original-1"), ids);
+  }
+
   private static void assertNonDeterministic(TaskOrchestratorResult result, String recordedInstanceId) {
     OrchestratorActions.CompleteWorkflowAction completion = completion(result);
     assertEquals(Orchestration.OrchestrationStatus.ORCHESTRATION_STATUS_FAILED, completion.getWorkflowStatus());
