@@ -49,6 +49,7 @@ import java.time.ZonedDateTime;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -260,12 +261,12 @@ public final class TaskOrchestrationExecutor {
         // A repeated event ID is a duplicate left by a worker that sent the spawn twice. Only the first
         // one stands for a call.
         if (e.hasDetachedWorkflowInstanceCreated()
-            && (this.recordedDetachedEvents.isEmpty()
-            || this.recordedDetachedEvents.get(this.recordedDetachedEvents.size() - 1).getEventId()
-            < e.getEventId())) {
+            && this.recordedDetachedEvents.stream().noneMatch(r -> r.getEventId() == e.getEventId())) {
           this.recordedDetachedEvents.add(e);
         }
       }
+      // A retried partial dispatch records an earlier spawn after a later one.
+      this.recordedDetachedEvents.sort(Comparator.comparingInt(HistoryEvents.HistoryEvent::getEventId));
     }
 
     @Override
