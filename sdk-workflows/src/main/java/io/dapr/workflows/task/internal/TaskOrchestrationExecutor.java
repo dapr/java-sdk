@@ -257,11 +257,11 @@ public final class TaskOrchestrationExecutor {
                            @Nullable PropagatedHistory propagatedHistory) {
       this.historyEventPlayer = new OrchestrationHistoryIterator(pastEvents, newEvents);
       this.propagatedHistory = propagatedHistory;
+      Set<Integer> seenDetachedEventIds = new HashSet<>();
       for (HistoryEvents.HistoryEvent e : pastEvents) {
         // A repeated event ID is a duplicate left by a worker that sent the spawn twice. Only the first
         // one stands for a call.
-        if (e.hasDetachedWorkflowInstanceCreated()
-            && this.recordedDetachedEvents.stream().noneMatch(r -> r.getEventId() == e.getEventId())) {
+        if (e.hasDetachedWorkflowInstanceCreated() && seenDetachedEventIds.add(e.getEventId())) {
           this.recordedDetachedEvents.add(e);
         }
       }
