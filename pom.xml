@@ -671,8 +671,10 @@
         </configuration>
         <executions>
           <execution>
-            <id>validate</id>
-            <phase>validate</phase>
+            <!-- Run after compile: in the validate phase there are no classes
+                 yet after a clean, so the check passes without analyzing anything. -->
+            <id>spotbugs-check</id>
+            <phase>process-classes</phase>
             <goals>
               <goal>check</goal>
             </goals>
