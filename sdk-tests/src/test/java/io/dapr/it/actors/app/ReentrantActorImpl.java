@@ -52,6 +52,35 @@ public class ReentrantActorImpl extends AbstractActor implements ReentrantActor 
   }
 
   @Override
+  public Mono<String> callThenFail(String targetActorId) {
+    return getActorStateManager().add("outer-state", "x")
+        .then(proxy(targetActorId).returnTo(getId().toString()))
+        .then(Mono.error(new IllegalStateException("outer call failed")));
+  }
+
+  @Override
+  public Mono<String> callAndCatchNestedFailure(String targetActorId) {
+    return proxy(targetActorId).returnToAndCatchNestedFailure(getId().toString());
+  }
+
+  @Override
+  public Mono<String> returnToAndCatchNestedFailure(String actorId) {
+    return proxy(actorId).nestedStateFailure()
+        .onErrorResume(throwable -> Mono.just("nested failure caught"));
+  }
+
+  @Override
+  public Mono<String> nestedStateFailure() {
+    return getActorStateManager().add("nested-state", "z")
+        .then(Mono.error(new IllegalStateException("nested call failed")));
+  }
+
+  @Override
+  public Mono<Boolean> hasState(String stateName) {
+    return getActorStateManager().contains(stateName);
+  }
+
+  @Override
   public String callBlocking(String targetActorId) {
     return proxy(targetActorId).returnToBlocking(getId().toString());
   }

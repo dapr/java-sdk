@@ -28,6 +28,21 @@ public interface ReentrantActor {
   @ActorMethod(returns = String.class)
   Mono<String> finish();
 
+  @ActorMethod(returns = String.class)
+  Mono<String> callThenFail(String targetActorId);
+
+  @ActorMethod(returns = String.class)
+  Mono<String> callAndCatchNestedFailure(String targetActorId);
+
+  @ActorMethod(returns = String.class)
+  Mono<String> returnToAndCatchNestedFailure(String actorId);
+
+  @ActorMethod(returns = String.class)
+  Mono<String> nestedStateFailure();
+
+  @ActorMethod(returns = Boolean.class)
+  Mono<Boolean> hasState(String stateName);
+
   String callBlocking(String targetActorId);
 
   String returnToBlocking(String actorId);

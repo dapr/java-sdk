@@ -18,6 +18,7 @@ import io.dapr.actors.internal.ActorReentrancyContext;
 import io.dapr.serializer.DaprObjectSerializer;
 import io.dapr.utils.TypeRef;
 import reactor.core.publisher.Mono;
+import reactor.core.publisher.SignalType;
 import reactor.util.context.ContextView;
 
 import java.io.IOException;
@@ -27,6 +28,7 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
@@ -428,19 +430,36 @@ class ActorManager<T extends AbstractActor> {
           .then(Mono.defer(() -> {
             AtomicBoolean callStarted = new AtomicBoolean();
             AtomicBoolean callCompleted = new AtomicBoolean();
+            AtomicReference<ActorStateManager.StateChangeSnapshot> stateSnapshot = new AtomicReference<>();
             Runnable completeCall = () -> {
               if (callStarted.get() && callCompleted.compareAndSet(false, true)) {
                 actor.completeActorMethodCall();
               }
             };
-            return actor.onPreActorMethodInternal(context)
-                .then(Mono.fromRunnable(() -> callStarted.set(true)))
-                .then((Mono<Object>) func.apply(actor))
-                .switchIfEmpty(actor.onPostActorMethodInternal(context, this.checkLive(active)))
-                .flatMap(r -> actor.onPostActorMethodInternal(context, this.checkLive(active)).thenReturn(r))
-                .map(o -> (R) o)
+            return Mono.defer(() -> {
+              stateSnapshot.set(actor.snapshotState());
+              return actor.onPreActorMethodInternal(context)
+                  .then(Mono.fromRunnable(() -> callStarted.set(true)))
+                  .then((Mono<Object>) func.apply(actor))
+                  .switchIfEmpty(actor.onPostActorMethodInternal(context, this.checkLive(active)))
+                  .flatMap(r -> actor.onPostActorMethodInternal(context, this.checkLive(active)).thenReturn(r))
+                  .map(o -> (R) o);
+            })
+                .doOnError(throwable -> {
+                  ActorStateManager.StateChangeSnapshot snapshot = stateSnapshot.get();
+                  if (snapshot != null) {
+                    actor.restoreState(snapshot);
+                  }
+                  completeCall.run();
+                })
                 .doOnSuccess(result -> completeCall.run())
                 .doFinally(signal -> {
+                  if (signal == SignalType.CANCEL) {
+                    ActorStateManager.StateChangeSnapshot snapshot = stateSnapshot.get();
+                    if (snapshot != null) {
+                      actor.restoreState(snapshot);
+                    }
+                  }
                   completeCall.run();
                 });
           }));

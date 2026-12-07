@@ -19,8 +19,8 @@ import com.google.protobuf.Any;
 import com.google.protobuf.ByteString;
 import com.google.protobuf.BytesValue;
 import com.google.protobuf.InvalidProtocolBufferException;
-import io.dapr.client.Headers;
 import io.dapr.actors.internal.ActorReentrancyContext;
+import io.dapr.client.Headers;
 import io.dapr.v1.DaprActorsProtos.ActorEntityConfig;
 import io.dapr.v1.DaprActorsProtos.ActorReentrancyConfig;
 import io.dapr.v1.DaprActorsProtos.SubscribeActorEventsRequestAlpha1;
@@ -183,7 +183,8 @@ final class ActorEventDispatcher {
     return ActorReentrancyContext.withReentrancyId(
         Mono.fromCallable(() -> buildCallbackBody(
                 null, request.getDueTime(), request.getPeriod(), request.hasData() ? request.getData() : null))
-            .flatMap(body -> runtime.invokeReminder(request.getActorType(), request.getActorId(), request.getName(), body,
+            .flatMap(body -> runtime.invokeReminder(
+                request.getActorType(), request.getActorId(), request.getName(), body,
                 activationId(request.getMetadataMap()))),
         ActorReentrancyContext.getReentrancyId(request.getMetadataMap()))
         .then(Mono.fromSupplier(() -> SubscribeActorEventsRequestAlpha1.newBuilder()

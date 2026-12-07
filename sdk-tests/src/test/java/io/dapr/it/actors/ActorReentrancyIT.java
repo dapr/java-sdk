@@ -30,6 +30,8 @@ import org.junit.jupiter.api.Test;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /** Verifies that an incoming reentrancy id is preserved for nested actor calls over both host protocols. */
 public class ActorReentrancyIT extends BaseContainerIT {
@@ -85,6 +87,28 @@ public class ActorReentrancyIT extends BaseContainerIT {
   @Test
   public void reentersActorSynchronouslyOverGrpcHost() {
     assertSynchronousReentrantCallCompletes(grpcActorClient);
+  }
+
+  @Test
+  public void rollsBackOuterStateWhenOuterCallFailsAfterReentry() {
+    ActorProxyBuilder<ReentrantActor> builder =
+        new ActorProxyBuilder<>(ReentrantActorImpl.TYPE, ReentrantActor.class, httpActorClient);
+    ReentrantActor actorA = builder.build(new ActorId(UUID.randomUUID().toString()));
+    String actorBId = UUID.randomUUID().toString();
+
+    assertThrows(RuntimeException.class, () -> actorA.callThenFail(actorBId).block());
+    assertFalse(actorA.hasState("outer-state").block());
+  }
+
+  @Test
+  public void rollsBackNestedStateWhenOuterCallCatchesFailure() {
+    ActorProxyBuilder<ReentrantActor> builder =
+        new ActorProxyBuilder<>(ReentrantActorImpl.TYPE, ReentrantActor.class, httpActorClient);
+    ReentrantActor actorA = builder.build(new ActorId(UUID.randomUUID().toString()));
+    String actorBId = UUID.randomUUID().toString();
+
+    assertEquals("nested failure caught", actorA.callAndCatchNestedFailure(actorBId).block());
+    assertFalse(actorA.hasState("nested-state").block());
   }
 
   private static void assertReentrantCallCompletes(ActorClient actorClient) {

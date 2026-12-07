@@ -315,6 +315,18 @@ public abstract class AbstractActor {
     return this.actorStateManager.save();
   }
 
+  ActorStateManager.StateChangeSnapshot snapshotState() {
+    return this.actorStateManager.snapshot();
+  }
+
+  void restoreState(ActorStateManager.StateChangeSnapshot snapshot) {
+    this.actorStateManager.restore(snapshot);
+  }
+
+  private Mono<Void> saveStateIfOutermostCall() {
+    return this.activeMethodCalls.get() == 1 ? this.saveState() : Mono.empty();
+  }
+
   /**
    * Resets the cached state of this Actor.
    *
@@ -407,8 +419,7 @@ public abstract class AbstractActor {
     })
         .then(this.onPostActorMethod(actorMethodContext))
         .then(beforeSave)
-        .then(this.saveState())
-        .then(Mono.fromRunnable(() -> this.started.set(false)));
+        .then(this.saveStateIfOutermostCall());
   }
 
   /**
