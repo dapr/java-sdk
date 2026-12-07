@@ -324,7 +324,7 @@ public abstract class AbstractActor {
   }
 
   private Mono<Void> saveStateIfOutermostCall() {
-    return this.activeMethodCalls.get() == 1 ? this.saveState() : Mono.empty();
+    return Mono.defer(() -> this.activeMethodCalls.get() == 1 ? this.saveState() : Mono.empty());
   }
 
   /**
