@@ -13,6 +13,7 @@ limitations under the License.
 
 package io.dapr.springboot;
 
+import io.dapr.actors.internal.ActorReentrancyContext;
 import io.dapr.actors.runtime.ActorRuntime;
 import io.dapr.client.Headers;
 import io.dapr.serializer.DefaultObjectSerializer;
@@ -85,6 +86,7 @@ public class DaprController {
    * @param method Actor method.
    * @param body Raw request body.
    * @param activationId Actor activation id sent by Dapr, or null if absent.
+   * @param reentrancyId Dapr reentrancy id, if present.
    * @return Raw response body.
    */
   @PutMapping(path = "/actors/{type}/{id}/method/{method}")
@@ -93,20 +95,21 @@ public class DaprController {
                                         @PathVariable("method") String method,
                                         @RequestBody(required = false) byte[] body,
                                         @RequestHeader(value = Headers.DAPR_ACTOR_ACTIVATION_ID, required = false)
-                                        String activationId) {
-    return ActorRuntime.getInstance().invoke(type, id, method, body, activationId);
+                                        String activationId,
+                                        @RequestHeader(value = ActorReentrancyContext.REENTRANCY_ID_HEADER,
+                                            required = false) String reentrancyId) {
+    return ActorReentrancyContext.withReentrancyId(
+        ActorRuntime.getInstance().invoke(type, id, method, body, activationId), reentrancyId);
   }
 
-  /**
-   * Kept for source compatibility, not mapped to a route.
-   * @param type Actor type.
-   * @param id Actor Id.
-   * @param method Actor method.
-   * @param body Raw request body.
-   * @return Raw response body.
-   */
+  /** Kept for source compatibility, not mapped to a route. */
+  public Mono<byte[]> invokeActorMethod(String type, String id, String method, byte[] body, String activationId) {
+    return invokeActorMethod(type, id, method, body, activationId, null);
+  }
+
+  /** Kept for source compatibility, not mapped to a route. */
   public Mono<byte[]> invokeActorMethod(String type, String id, String method, byte[] body) {
-    return invokeActorMethod(type, id, method, body, null);
+    return invokeActorMethod(type, id, method, body, null, null);
   }
 
   /**
@@ -116,6 +119,7 @@ public class DaprController {
    * @param timer Actor timer's name.
    * @param body Raw request's body.
    * @param activationId Actor activation id sent by Dapr, or null if absent.
+   * @param reentrancyId Dapr reentrancy id, if present.
    * @return Void.
    */
   @PutMapping(path = "/actors/{type}/{id}/method/timer/{timer}")
@@ -124,20 +128,21 @@ public class DaprController {
                                      @PathVariable("timer") String timer,
                                      @RequestBody byte[] body,
                                      @RequestHeader(value = Headers.DAPR_ACTOR_ACTIVATION_ID, required = false)
-                                     String activationId) {
-    return ActorRuntime.getInstance().invokeTimer(type, id, timer, body, activationId);
+                                     String activationId,
+                                     @RequestHeader(value = ActorReentrancyContext.REENTRANCY_ID_HEADER,
+                                         required = false) String reentrancyId) {
+    return ActorReentrancyContext.withReentrancyId(
+        ActorRuntime.getInstance().invokeTimer(type, id, timer, body, activationId), reentrancyId);
   }
 
-  /**
-   * Kept for source compatibility, not mapped to a route.
-   * @param type Actor type.
-   * @param id Actor Id.
-   * @param timer Actor timer's name.
-   * @param body Raw request's body.
-   * @return Void.
-   */
+  /** Kept for source compatibility, not mapped to a route. */
+  public Mono<Void> invokeActorTimer(String type, String id, String timer, byte[] body, String activationId) {
+    return invokeActorTimer(type, id, timer, body, activationId, null);
+  }
+
+  /** Kept for source compatibility, not mapped to a route. */
   public Mono<Void> invokeActorTimer(String type, String id, String timer, byte[] body) {
-    return invokeActorTimer(type, id, timer, body, null);
+    return invokeActorTimer(type, id, timer, body, null, null);
   }
 
   /**
@@ -147,6 +152,7 @@ public class DaprController {
    * @param reminder Actor reminder's name.
    * @param body Raw request's body.
    * @param activationId Actor activation id sent by Dapr, or null if absent.
+   * @param reentrancyId Dapr reentrancy id, if present.
    * @return Void.
    */
   @PutMapping(path = "/actors/{type}/{id}/method/remind/{reminder}")
@@ -155,19 +161,20 @@ public class DaprController {
                                         @PathVariable("reminder") String reminder,
                                         @RequestBody(required = false) byte[] body,
                                         @RequestHeader(value = Headers.DAPR_ACTOR_ACTIVATION_ID, required = false)
-                                        String activationId) {
-    return ActorRuntime.getInstance().invokeReminder(type, id, reminder, body, activationId);
+                                        String activationId,
+                                        @RequestHeader(value = ActorReentrancyContext.REENTRANCY_ID_HEADER,
+                                            required = false) String reentrancyId) {
+    return ActorReentrancyContext.withReentrancyId(
+        ActorRuntime.getInstance().invokeReminder(type, id, reminder, body, activationId), reentrancyId);
   }
 
-  /**
-   * Kept for source compatibility, not mapped to a route.
-   * @param type Actor type.
-   * @param id Actor Id.
-   * @param reminder Actor reminder's name.
-   * @param body Raw request's body.
-   * @return Void.
-   */
+  /** Kept for source compatibility, not mapped to a route. */
+  public Mono<Void> invokeActorReminder(String type, String id, String reminder, byte[] body, String activationId) {
+    return invokeActorReminder(type, id, reminder, body, activationId, null);
+  }
+
+  /** Kept for source compatibility, not mapped to a route. */
   public Mono<Void> invokeActorReminder(String type, String id, String reminder, byte[] body) {
-    return invokeActorReminder(type, id, reminder, body, null);
+    return invokeActorReminder(type, id, reminder, body, null, null);
   }
 }
