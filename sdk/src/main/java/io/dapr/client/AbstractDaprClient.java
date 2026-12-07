@@ -78,7 +78,7 @@ abstract class AbstractDaprClient implements DaprClient, DaprPreviewClient {
   /**
    * Common constructor for implementations of this class.
    *
-   * @param stateSerializer  Serializer for state objects.
+   * @param stateSerializer Serializer for state objects.
    * @see DaprClientBuilder
    */
   AbstractDaprClient(DaprObjectSerializer stateSerializer) {
