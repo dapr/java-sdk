@@ -16,8 +16,6 @@ package io.dapr.examples.workflows.ordering;
 import io.dapr.workflows.Workflow;
 import io.dapr.workflows.WorkflowStub;
 
-import java.time.Duration;
-
 public class DemoOrderingWorkflow implements Workflow {
   @Override
   public WorkflowStub create() {
@@ -26,7 +24,7 @@ public class DemoOrderingWorkflow implements Workflow {
       if (order.startsWith("bad")) {
         throw new IllegalArgumentException("Cannot process " + order);
       }
-      ctx.createTimer(Duration.ofSeconds(2)).await();
+      ctx.waitForExternalEvent("ship").await();
       ctx.complete("Processed " + order);
     };
   }

@@ -39,7 +39,9 @@ public class DemoOrderingClient {
       start(client, "order-2", new WorkflowOrdering("customer-42"));
       client.waitForWorkflowStart("order-1", TIMEOUT, false);
       System.out.printf("order-1 is %s, order-2 is %s%n", status(client, "order-1"), status(client, "order-2"));
+      ship(client, "order-1");
       print(client, "order-1");
+      ship(client, "order-2");
       print(client, "order-2");
 
       // order-3 cancels itself, without running, when the order before it under its key failed.
@@ -56,6 +58,12 @@ public class DemoOrderingClient {
   private static void start(DaprWorkflowClient client, String order, WorkflowOrdering ordering) {
     client.scheduleNewWorkflow(DemoOrderingWorkflow.class,
         new NewWorkflowOptions().setInstanceId(order).setInput(order).setOrdering(ordering));
+  }
+
+  // Each order waits for a "ship" event, so it holds its key until the client sends one.
+  private static void ship(DaprWorkflowClient client, String order) throws TimeoutException {
+    client.waitForWorkflowStart(order, TIMEOUT, false);
+    client.raiseEvent(order, "ship", null);
   }
 
   private static String status(DaprWorkflowClient client, String order) {

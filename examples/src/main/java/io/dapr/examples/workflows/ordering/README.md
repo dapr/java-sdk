@@ -108,8 +108,9 @@ dapr stop --app-id orderingworker
 
 <!-- END_STEP -->
 
-The client starts `order-1` and `order-2` under the key `customer-42`. Each order takes two seconds,
-so `order-2` stays `PENDING` while `order-1` runs, and only starts once `order-1` has completed.
+The client starts `order-1` and `order-2` under the key `customer-42`. Each order waits for a `ship`
+event, so `order-2` stays `PENDING` while `order-1` runs. Once the client ships `order-1` and it
+completes, `order-2` starts, and the client ships it too.
 
 It then starts `bad-order` and `order-3` under the key `customer-7`. `bad-order` fails, and `order-3`
 has the `CANCEL` policy, so it ends `TERMINATED` without running. Finally the client purges the orders.
