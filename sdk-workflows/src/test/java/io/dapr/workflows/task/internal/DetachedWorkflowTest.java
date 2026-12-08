@@ -17,6 +17,7 @@ import com.google.protobuf.Timestamp;
 import io.dapr.durabletask.implementation.protobuf.HistoryEvents;
 import io.dapr.durabletask.implementation.protobuf.Orchestration;
 import io.dapr.durabletask.implementation.protobuf.OrchestratorActions;
+import io.dapr.workflows.WorkflowContext;
 import io.dapr.workflows.WorkflowTaskOptions;
 import io.dapr.workflows.WorkflowTaskRetryPolicy;
 import io.dapr.workflows.task.TaskOrchestration;
@@ -30,12 +31,16 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.logging.Level;
 import java.util.logging.Logger;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
+import static org.mockito.Mockito.mock;
 
 /**
  * Unit tests for detached workflows scheduled from a workflow, in TaskOrchestrationExecutor.
@@ -115,6 +120,69 @@ class DetachedWorkflowTest {
       assertEquals(IllegalArgumentException.class.getName(), completion(result).getFailureDetails().getErrorType());
       assertEquals(List.of(), spawnedInstanceIds(result));
     }
+  }
+
+  @Test
+  void rejectsOptionsPassedAsInputAndHistoryPropagation() {
+    TaskOrchestratorResult optionsAsInput = run(null,
+        ctx -> ctx.scheduleNewDetachedWorkflow("Detached", WorkflowTaskOptions.withAppID("app2")),
+        started("parent-1"), List.of());
+    TaskOrchestratorResult propagation = run(null,
+        ctx -> ctx.scheduleNewDetachedWorkflow("Detached", null, null, null, WorkflowTaskOptions.propagateLineage()),
+        started("parent-1"), List.of());
+
+    for (TaskOrchestratorResult result : List.of(optionsAsInput, propagation)) {
+      assertEquals(IllegalArgumentException.class.getName(), completion(result).getFailureDetails().getErrorType());
+      assertEquals(List.of(), spawnedInstanceIds(result));
+    }
+  }
+
+  @Test
+  void setsOnlyTheSourceAppWhenNoTargetAppIsGiven() {
+    Level level = logger.getLevel();
+    logger.setLevel(Level.FINE);
+    try {
+      List<HistoryEvents.HistoryEvent> events = new ArrayList<>(started("parent-1"));
+      events.set(1, events.get(1).toBuilder()
+          .setRouter(Orchestration.TaskRouter.newBuilder().setSourceAppID("app1").build())
+          .build());
+      TaskOrchestratorResult result = run(null,
+          ctx -> ctx.scheduleNewDetachedWorkflow("Detached"), events, List.of());
+
+      Orchestration.TaskRouter router = result.getActions().iterator().next().getRouter();
+      assertEquals("app1", router.getSourceAppID());
+      assertFalse(router.hasTargetAppID());
+    } finally {
+      logger.setLevel(level);
+    }
+  }
+
+  @Test
+  void contextsWithoutDetachedWorkflowSupportThrow() {
+    WorkflowContext ctx = mock(WorkflowContext.class, CALLS_REAL_METHODS);
+
+    assertThrows(UnsupportedOperationException.class, () -> ctx.scheduleNewDetachedWorkflow("Detached"));
+    assertThrows(UnsupportedOperationException.class, () -> ctx.scheduleNewDetachedWorkflow("Detached", 1));
+    assertThrows(UnsupportedOperationException.class, () -> ctx.scheduleNewDetachedWorkflow("Detached", 1, "id"));
+  }
+
+  // Histories written before indefinite external event waits scheduled a timer have no event for that
+  // timer, so the recorded spawn sits one event ID lower than the replayed call. The wait itself takes
+  // ID 0, the timer ID 1.
+  @Test
+  void replayMatchesASpawnRecordedBeforeAnOptionalTimerExisted() {
+    List<HistoryEvents.HistoryEvent> past = new ArrayList<>(started("parent-1"));
+    past.add(detachedCreated(1, "detached-1"));
+
+    TaskOrchestratorResult result = run(null, ctx -> {
+      ctx.waitForExternalEvent("signal", Duration.ofSeconds(-1), String.class);
+      ctx.scheduleNewDetachedWorkflow("Detached", null, "detached-1");
+      ctx.callActivity("After", null, String.class).await();
+    }, past, List.of());
+
+    assertEquals(List.of(), spawnedInstanceIds(result));
+    assertTrue(result.getActions().stream().anyMatch(a -> a.getScheduleTask().getName().equals("After")));
+    assertFalse(result.getActions().stream().anyMatch(OrchestratorActions.WorkflowAction::hasCompleteWorkflow));
   }
 
   @Test
