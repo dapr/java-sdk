@@ -19,6 +19,8 @@ import io.dapr.durabletask.implementation.protobuf.Orchestration;
  * Queues a new workflow behind the other workflows of its app started with the same key: it stays pending and runs
  * only once each workflow started before it under the key has finished.
  *
+ * <p>Ordering needs Dapr 1.20 or later. An older runtime ignores it and starts the workflow straight away.
+ *
  * @param key names the queue: letters, digits, '-' and '_', at most 64 of them
  * @param onPredecessorFailure what the workflow does when the workflow before it under the key did not complete
  *     successfully
