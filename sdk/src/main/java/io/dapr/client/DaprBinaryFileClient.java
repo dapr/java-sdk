@@ -22,16 +22,19 @@ import io.grpc.Status;
 import io.grpc.stub.ClientCallStreamObserver;
 import io.grpc.stub.ClientResponseObserver;
 import io.grpc.stub.StreamObserver;
+import org.reactivestreams.Subscription;
 import reactor.core.Disposable;
 import reactor.core.Disposables;
 import reactor.core.publisher.BaseSubscriber;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
+import reactor.core.publisher.MonoSink;
 
 import java.io.ByteArrayOutputStream;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -194,12 +197,21 @@ final class DaprBinaryFileClient {
 
       return Mono.deferContextual(context -> Mono.<Void>create(sink -> {
         final Disposable.Swap contentSubscription = Disposables.swap();
-        // Set when the upload ends on the client side (subscriber cancel or content error).
-        // gRPC then reports CANCELLED, which must not replace the real outcome.
         final AtomicBoolean terminated = new AtomicBoolean();
+        final BinaryFileUploadSubscriber contentSubscriber = new BinaryFileUploadSubscriber(sink, terminated);
+        contentSubscription.update(contentSubscriber);
 
-        final StreamObserver<DaprBinaryStoreProtos.SetBinaryFileResponseAlpha1> responseObserver =
-            new StreamObserver<DaprBinaryStoreProtos.SetBinaryFileResponseAlpha1>() {
+        final ClientResponseObserver<DaprBinaryStoreProtos.SetBinaryFileRequestAlpha1,
+            DaprBinaryStoreProtos.SetBinaryFileResponseAlpha1> responseObserver =
+            new ClientResponseObserver<DaprBinaryStoreProtos.SetBinaryFileRequestAlpha1,
+                DaprBinaryStoreProtos.SetBinaryFileResponseAlpha1>() {
+              @Override
+              public void beforeStart(
+                  ClientCallStreamObserver<DaprBinaryStoreProtos.SetBinaryFileRequestAlpha1> requestStream) {
+                contentSubscriber.requestStream = requestStream;
+                requestStream.setOnReadyHandler(contentSubscriber::requestIfReady);
+              }
+
               @Override
               public void onNext(DaprBinaryStoreProtos.SetBinaryFileResponseAlpha1 response) {
                 // The response has no fields.
@@ -208,14 +220,17 @@ final class DaprBinaryFileClient {
               @Override
               public void onError(Throwable t) {
                 contentSubscription.dispose();
-                if (!terminated.get()) {
+                if (terminated.compareAndSet(false, true)) {
                   sink.error(DaprException.propagate(t));
                 }
               }
 
               @Override
               public void onCompleted() {
-                sink.success();
+                contentSubscription.dispose();
+                if (terminated.compareAndSet(false, true)) {
+                  sink.success();
+                }
               }
             };
 
@@ -232,39 +247,70 @@ final class DaprBinaryFileClient {
               Status.CANCELLED.withDescription("Subscriber cancelled the upload.").asRuntimeException());
         });
 
-        final long[] sequenceNumber = {0};
-        final BaseSubscriber<ByteString> contentSubscriber = new BaseSubscriber<ByteString>() {
-          @Override
-          protected void hookOnNext(ByteString chunk) {
-            requestObserver.onNext(DaprBinaryStoreProtos.SetBinaryFileRequestAlpha1.newBuilder()
-                .setPayload(CommonProtos.StreamPayload.newBuilder()
-                    .setData(chunk)
-                    .setSeq(sequenceNumber[0]++)
-                    .build())
-                .build());
-          }
-
-          @Override
-          protected void hookOnError(Throwable error) {
-            terminated.set(true);
-            requestObserver.onError(error);
-            sink.error(DaprException.propagate(error));
-          }
-
-          @Override
-          protected void hookOnComplete() {
-            requestObserver.onCompleted();
-          }
-        };
-        // Register the subscriber before it receives content, so a server error can stop even a
-        // synchronous content Flux.
-        contentSubscription.update(contentSubscriber);
         request.getContent()
-            .concatMapIterable(DaprBinaryFileClient::splitBinaryFileChunk)
+            .concatMapIterable(DaprBinaryFileClient::splitBinaryFileChunk, 1)
             .subscribe(contentSubscriber);
       }));
     } catch (Exception ex) {
       return DaprException.wrapMono(ex);
+    }
+  }
+
+  private static final class BinaryFileUploadSubscriber extends BaseSubscriber<ByteString> {
+
+    private final MonoSink<Void> sink;
+    private final AtomicBoolean terminated;
+    private final AtomicBoolean requested = new AtomicBoolean();
+    private final AtomicInteger draining = new AtomicInteger();
+    private ClientCallStreamObserver<DaprBinaryStoreProtos.SetBinaryFileRequestAlpha1> requestStream;
+    private volatile boolean subscribed;
+    private long sequenceNumber;
+
+    private BinaryFileUploadSubscriber(MonoSink<Void> sink, AtomicBoolean terminated) {
+      this.sink = sink;
+      this.terminated = terminated;
+    }
+
+    @Override
+    protected void hookOnSubscribe(Subscription subscription) {
+      subscribed = true;
+      requestIfReady();
+    }
+
+    private void requestIfReady() {
+      if (!subscribed || draining.getAndIncrement() != 0) {
+        return;
+      }
+      do {
+        if (!isDisposed() && !terminated.get() && requestStream.isReady() && requested.compareAndSet(false, true)) {
+          request(1);
+        }
+      } while (draining.decrementAndGet() != 0);
+    }
+
+    @Override
+    protected void hookOnNext(ByteString chunk) {
+      requestStream.onNext(DaprBinaryStoreProtos.SetBinaryFileRequestAlpha1.newBuilder()
+          .setPayload(CommonProtos.StreamPayload.newBuilder()
+              .setData(chunk)
+              .setSeq(sequenceNumber++)
+              .build())
+          .build());
+      requested.set(false);
+      requestIfReady();
+    }
+
+    @Override
+    protected void hookOnError(Throwable error) {
+      if (terminated.compareAndSet(false, true)) {
+        requestStream.onError(error);
+        sink.error(DaprException.propagate(error));
+      }
+    }
+
+    @Override
+    protected void hookOnComplete() {
+      requestStream.onCompleted();
     }
   }
 

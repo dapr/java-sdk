@@ -504,9 +504,9 @@ public interface DaprPreviewClient extends AutoCloseable {
    * Stores a file in a binary store component.
    *
    * <p>The SDK sends the content in chunks of at most 32 KiB. If overwrite is false and the file
-   * exists, the call fails with the ALREADY_EXISTS error code. The SDK does not apply gRPC flow
-   * control: if the content Flux produces data faster than the network sends it, gRPC holds the
-   * extra data in memory.
+   * exists, the call fails with the ALREADY_EXISTS error code. The SDK applies gRPC flow control,
+   * requesting one payload at a time while the network is ready. The content Flux should honor
+   * backpressure to avoid buffering data in the producer.
    * Each subscription to the returned Mono subscribes to the content Flux again. To retry, use a
    * content Flux that supports more than one subscription.
    * A timeout set with dapr.api.timeoutMilliseconds applies to the whole upload.
