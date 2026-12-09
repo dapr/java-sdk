@@ -109,9 +109,10 @@ runtime's own supported-version window.
   [Spring Boot support page](https://spring.io/projects/spring-boot#support)), so users on Spring
   Boot 3.x are encouraged to upgrade.
 
-## Migrating from Spring Boot 3.5 to 4.0
+## Migrating from Spring Boot 3.5 to 4.x
 
-1. Upgrade your application to Spring Boot 4.0, following the official
+1. Upgrade your application to Spring Boot 4.1 or 4.2, following the official
    [Spring Boot 4.0 Migration Guide](https://github.com/spring-projects/spring-boot/wiki).
-2. Move the Dapr SDK dependency (or `dapr-spring-bom` import) to **1.19.x**. The artifact coordinates
-   are unchanged; only the version differs.
+2. Move the Dapr SDK dependency (or `dapr-spring-bom` import) to **1.20.x**. The artifact coordinates
+   are unchanged; only the version differs. If you have to stay on Spring Boot 4.0, use **1.19.x**,
+   which is in maintenance.

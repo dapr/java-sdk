@@ -3,8 +3,7 @@ name: Spring Boot compatibility
 # Runs the integration tests against every supported Spring Boot line, the way an application
 # sees the SDK: compiled against the baseline in pom.xml, run with a newer Spring Boot, and with
 # the Jackson, Netty and OpenTelemetry versions that Spring Boot manages instead of the SDK's pins.
-# Weekly instead of on every pull request to keep runner usage down. merge-checker.yml shows the
-# result of the latest run on every pull request.
+# Weekly instead of on every pull request to keep runner usage down.
 
 on:
   workflow_dispatch:
