@@ -47,6 +47,21 @@
       <artifactId>spring-boot-starter</artifactId>
       <scope>compile</scope>
     </dependency>
+    <!-- Parent pom dependencyManagement does not propagate to consumers, so
+         spring-boot-starter-logging 3.4.13 resolves vulnerable logback and log4j-api.
+         See CVE-2026-10532 and CVE-2026-49844. -->
+    <dependency>
+      <groupId>ch.qos.logback</groupId>
+      <artifactId>logback-classic</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>ch.qos.logback</groupId>
+      <artifactId>logback-core</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>org.apache.logging.log4j</groupId>
+      <artifactId>log4j-api</artifactId>
+    </dependency>
     <dependency>
       <groupId>org.springframework.boot</groupId>
       <artifactId>spring-boot-configuration-processor</artifactId>

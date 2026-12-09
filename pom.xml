@@ -57,8 +57,8 @@
     <springboot.version>3.4.13</springboot.version>
     <nexus-staging-maven-plugin.version>1.7.0</nexus-staging-maven-plugin.version>
     <assertj.version>3.27.7</assertj.version>
-    <!-- Must be >= 1.62.0 for CVE-2026-45292 -->
-    <opentelemetry.version>1.62.0</opentelemetry.version>
+    <!-- Must be >= 1.67.0 for CVE-2026-118259 -->
+    <opentelemetry.version>1.67.0</opentelemetry.version>
     <!-- Must be >= 6.2.19 for CVE-2026-41841..41846, CVE-2026-41848, CVE-2026-41850..41854 -->
     <spring-framework.version>6.2.19</spring-framework.version>
     <!-- Must be >= 2025.0.12 (spring-data-commons 3.5.12) for CVE-2026-41695, CVE-2026-41716 -->
@@ -71,7 +71,7 @@
     <commons-lang.version>3.18.0</commons-lang.version>
     <commons-cli.version>1.9.0</commons-cli.version>
     <commons-io.version>2.14.0</commons-io.version>
-    <commons-validator.version>1.7</commons-validator.version>
+    <commons-validator.version>1.10.1</commons-validator.version>
     <zipkin.version>3.4.0</zipkin.version>
     <microcks.version>0.3.1</microcks.version>
     <json-path.version>2.9.0</json-path.version>
@@ -98,6 +98,8 @@
     <tomcat.version>10.1.61</tomcat.version>
     <!-- TODO: Remove guava override once protobuf-java-util ships with guava >= 33.7.2 (CVE-2026-102554) -->
     <guava.version>33.7.2-jre</guava.version>
+    <!-- TODO: Remove log4j-api override once Spring Boot 3.4.x ships with log4j >= 2.25.5 (CVE-2026-49844) -->
+    <log4j.version>2.25.5</log4j.version>
   </properties>
 
   <distributionManagement>
@@ -215,6 +217,11 @@
         <groupId>ch.qos.logback</groupId>
         <artifactId>logback-classic</artifactId>
         <version>${logback.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>org.apache.logging.log4j</groupId>
+        <artifactId>log4j-api</artifactId>
+        <version>${log4j.version}</version>
       </dependency>
       <dependency>
         <groupId>org.apache.commons</groupId>

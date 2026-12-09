@@ -165,6 +165,12 @@
       <artifactId>netty-transport-native-unix-common</artifactId>
       <version>${netty.version}</version>
     </dependency>
+    <!-- Parent pom dependencyManagement does not propagate to consumers, so
+         protobuf-java-util resolves guava 32.0.1-jre. See CVE-2026-102554. -->
+    <dependency>
+      <groupId>com.google.guava</groupId>
+      <artifactId>guava</artifactId>
+    </dependency>
   </dependencies>
 
   <build>
