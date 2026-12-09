@@ -49,8 +49,8 @@
     <dapr.sdk.version>1.19.1</dapr.sdk.version>
     <!-- Keep in sync with the Netty version grpc-netty ${grpc.version} is built against (grpc-java SECURITY.md) -->
     <netty.version>4.2.17.Final</netty.version>
-    <jackson.version>2.21.7</jackson.version>
-    <opentelemetry.version>1.62.0</opentelemetry.version>
+    <jackson.version>2.21.8</jackson.version>
+    <opentelemetry.version>1.67.0</opentelemetry.version>
     <!-- TODO: Remove commons-compress override once testcontainers ships with >= 1.26.0 -->
     <commons-compress.version>1.26.0</commons-compress.version>
     <!-- TODO: Remove guava override once grpc and protobuf-java-util ship with guava >= 33.7.2 (CVE-2026-102554) -->
