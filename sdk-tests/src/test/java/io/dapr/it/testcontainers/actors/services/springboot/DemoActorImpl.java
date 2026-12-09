@@ -8,10 +8,10 @@
  * distributed under the License is distributed on an "AS IS" BASIS,
  * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  * See the License for the specific language governing permissions and
-limitations under the License.
-*/
+ * limitations under the License.
+ */
 
-package io.dapr.it.actors.services.springboot;
+package io.dapr.it.testcontainers.actors.services.springboot;
 
 import io.dapr.actors.ActorId;
 import io.dapr.actors.runtime.AbstractActor;

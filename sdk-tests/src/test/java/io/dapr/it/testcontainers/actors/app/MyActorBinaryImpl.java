@@ -8,22 +8,22 @@
  * distributed under the License is distributed on an "AS IS" BASIS,
  * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  * See the License for the specific language governing permissions and
-limitations under the License.
-*/
+ * limitations under the License.
+ */
 
-package io.dapr.it.actors.services.springboot;
+package io.dapr.it.testcontainers.actors.app;
 
+import io.dapr.actors.ActorId;
 import io.dapr.actors.ActorType;
+import io.dapr.actors.runtime.ActorRuntimeContext;
+import io.dapr.actors.runtime.Remindable;
+import io.dapr.utils.TypeRef;
 
-import java.util.List;
+@ActorType(name = "MyActorBinaryTest")
+public class MyActorBinaryImpl extends MyActorBase<byte[]> implements MyActor, Remindable<byte[]> {
 
-@ActorType(name = "DemoActorTest")
-public interface DemoActor {
-  String say(String something);
+  public MyActorBinaryImpl(ActorRuntimeContext runtimeContext, ActorId id) {
+    super(runtimeContext, id, TypeRef.BYTE_ARRAY);
+  }
 
-  List<String> retrieveActiveActors();
-
-  void writeMessage(String something);
-
-  String readMessage();
 }

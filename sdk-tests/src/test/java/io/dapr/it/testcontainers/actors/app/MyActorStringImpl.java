@@ -8,37 +8,22 @@
  * distributed under the License is distributed on an "AS IS" BASIS,
  * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  * See the License for the specific language governing permissions and
-limitations under the License.
-*/
-
-package io.dapr.it.actors.app;
-
-/**
- * This class is for passing string or binary data to the Actor for registering reminder later on during test.
+ * limitations under the License.
  */
-public class MyObject {
 
-  private String name;
+package io.dapr.it.testcontainers.actors.app;
 
-  private int age;
+import io.dapr.actors.ActorId;
+import io.dapr.actors.ActorType;
+import io.dapr.actors.runtime.ActorRuntimeContext;
+import io.dapr.actors.runtime.Remindable;
+import io.dapr.utils.TypeRef;
 
-  public String getName() {
-    return name;
+@ActorType(name = "MyActorTest")
+public class MyActorStringImpl extends MyActorBase<String> implements MyActor, Remindable<String> {
+
+  public MyActorStringImpl(ActorRuntimeContext runtimeContext, ActorId id) {
+    super(runtimeContext, id, TypeRef.STRING);
   }
 
-  public void setName(String name) {
-    this.name = name;
-  }
-
-  public int getAge() {
-    return age;
-  }
-
-  public void setAge(int age) {
-    this.age = age;
-  }
-
-  public String toString() {
-    return this.name + "," + this.age;
-  }
 }
