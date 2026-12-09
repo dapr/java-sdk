@@ -26,6 +26,7 @@ public class NewWorkflowOptions {
   private Instant startTime;
   private boolean enforceUniqueInstanceId;
   private String appId;
+  private WorkflowOrdering ordering;
 
   /**
    * Sets the version of the workflow to start.
@@ -115,6 +116,17 @@ public class NewWorkflowOptions {
   }
 
   /**
+   * Sets the {@link WorkflowOrdering} of the new workflow.
+   *
+   * @param ordering the ordering of the new workflow
+   * @return this {@link NewWorkflowOptions} object
+   */
+  public NewWorkflowOptions setOrdering(WorkflowOrdering ordering) {
+    this.ordering = ordering;
+    return this;
+  }
+
+  /**
    * Gets the user-specified version of the new workflow.
    *
    * @return the user-specified version of the new workflow.
@@ -167,6 +179,15 @@ public class NewWorkflowOptions {
    */
   public String getAppId() {
     return this.appId;
+  }
+
+  /**
+   * Gets the ordering of the new workflow.
+   *
+   * @return the ordering of the new workflow, or null when it is unordered.
+   */
+  public WorkflowOrdering getOrdering() {
+    return this.ordering;
   }
 
 }
