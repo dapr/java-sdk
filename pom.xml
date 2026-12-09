@@ -152,6 +152,13 @@
         <type>pom</type>
         <scope>import</scope>
       </dependency>
+      <!-- opentelemetry-exporter-zipkin is no longer in opentelemetry-bom (last release 1.64.0).
+           Without this pin Spring Boot manages 1.55.0, which needs a class removed in OTel 1.67. -->
+      <dependency>
+        <groupId>io.opentelemetry</groupId>
+        <artifactId>opentelemetry-exporter-zipkin</artifactId>
+        <version>1.64.0</version>
+      </dependency>
       <!-- TODO: Remove spring-framework override once Spring Boot ships with spring-framework >= 6.2.19 (CVE-2026-41841..41854) -->
       <dependency>
         <groupId>org.springframework</groupId>
