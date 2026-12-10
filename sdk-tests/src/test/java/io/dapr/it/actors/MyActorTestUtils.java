@@ -15,6 +15,7 @@ package io.dapr.it.actors;
 
 import io.dapr.actors.client.ActorProxy;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
@@ -79,6 +80,21 @@ public class MyActorTestUtils {
    */
   public static List<MethodEntryTracker> fetchMethodCallLogs(ActorProxy proxy) {
     ArrayList<String> logs = proxy.invokeMethod("getCallLog", ArrayList.class).block();
+    return parseMethodCallLogs(logs);
+  }
+
+  /**
+   * Fetches the call log with a bounded wait, using the same tracker parser as the unbounded overload.
+   * @param proxy Actor proxy for the actor.
+   * @param timeout Maximum time to wait for the invocation result.
+   * @return List of call log.
+   */
+  public static List<MethodEntryTracker> fetchMethodCallLogs(ActorProxy proxy, Duration timeout) {
+    ArrayList<String> logs = proxy.invokeMethod("getCallLog", ArrayList.class).block(timeout);
+    return parseMethodCallLogs(logs);
+  }
+
+  private static List<MethodEntryTracker> parseMethodCallLogs(ArrayList<String> logs) {
     ArrayList<MethodEntryTracker> trackers = new ArrayList<MethodEntryTracker>();
     for(String t : logs) {
       String[] toks = t.split("\\|");

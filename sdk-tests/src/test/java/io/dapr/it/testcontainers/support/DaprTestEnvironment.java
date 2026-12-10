@@ -12,6 +12,7 @@
  */
 package io.dapr.it.testcontainers.support;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.model.ExposedPort;
 import io.dapr.actors.client.ActorClient;
@@ -40,6 +41,9 @@ import reactor.util.retry.Retry;
 
 import java.io.IOException;
 import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -481,6 +485,119 @@ public final class DaprTestEnvironment implements Startable {
     return mappingsChanged;
   }
 
+  /**
+   * Restarts only the existing HTTP actor application container and its Java process.
+   * The sidecar, backing services and control plane retain their incarnations and actual host bindings.
+   * Application host mappings may change; application endpoints are resolved from fresh Docker inspection.
+   * No downtime is inserted and daprd app-health-check configuration is not changed.
+   */
+  public void restartApp() {
+    if (app == null || actorTypes.isEmpty() || !started || hostingMode != HostingMode.CALLBACK
+        || protocol != DaprProtocol.HTTP || !app.isRunning() || !dapr.isRunning()) {
+      throw new IllegalStateException("App restart requires a running HTTP actor environment");
+    }
+    var docker = DockerClientFactory.instance().client();
+    Map<GenericContainer<?>, String> containers = new LinkedHashMap<>();
+    prerequisites.values().forEach(container -> containers.put(container, container.getContainerId()));
+    containers.put(placement, placement.getContainerId());
+    containers.put(scheduler, scheduler.getContainerId());
+    containers.put(dapr, dapr.getContainerId());
+    containers.put(app, app.getContainerId());
+    Map<String, String> startedAt = new LinkedHashMap<>();
+    Map<String, Map<ExposedPort, List<String>>> bindings = new LinkedHashMap<>();
+    containers.forEach((container, id) -> {
+      var inspected = docker.inspectContainerCmd(id).exec();
+      startedAt.put(id, inspected.getState().getStartedAt());
+      bindings.put(id, inspectedBindings(inspected));
+    });
+    String networkId = network.getId();
+    String appId = app.getContainerId();
+    URI oldEndpoint = appEndpoint();
+    System.out.printf("[%s] app restart id=%s oldStartedAt=%s oldEndpoint=%s retainedStartedAt=%s "
+        + "network=%s bindings=%s%n", identity, appId, startedAt.get(appId), oldEndpoint, startedAt,
+        networkId, bindings);
+
+    long restartStart = System.nanoTime();
+    try {
+      // GenericContainer.stop()/start() replaces the container; Docker restart preserves it.
+      docker.restartContainerCmd(appId).exec();
+      long dockerRestartMillis = Duration.ofNanos(System.nanoTime() - restartStart).toMillis();
+      var restarted = Awaitility.await().atMost(Duration.ofMinutes(1)).until(
+          () -> docker.inspectContainerCmd(appId).exec(), inspected -> inspected.getState() != null
+              && Boolean.TRUE.equals(inspected.getState().getRunning())
+              && inspected.getState().getStartedAt() != null
+              && !Objects.equals(startedAt.get(appId), inspected.getState().getStartedAt())
+              && inspectedPort(inspected, APP_PORT) > 0);
+      if (!networkId.equals(network.getId())
+          || !networkId.equals(docker.inspectNetworkCmd().withNetworkId(networkId).exec().getId())) {
+        throw new IllegalStateException("App restart changed the owned network");
+      }
+      for (var entry : containers.entrySet()) {
+        var inspected = docker.inspectContainerCmd(entry.getValue()).exec();
+        var state = inspected.getState();
+        if (!entry.getValue().equals(entry.getKey().getContainerId()) || !entry.getValue().equals(inspected.getId())
+            || !Boolean.TRUE.equals(state.getRunning())
+            || (entry.getKey() == app && !Objects.equals(restarted.getState().getStartedAt(), state.getStartedAt()))
+            || (entry.getKey() != app && (!Objects.equals(startedAt.get(entry.getValue()), state.getStartedAt())
+                || !bindings.get(entry.getValue()).equals(inspectedBindings(inspected))))
+            || inspected.getNetworkSettings().getNetworks().values().stream()
+                .noneMatch(containerNetwork -> networkId.equals(containerNetwork.getNetworkID()))) {
+          throw new IllegalStateException("App restart replaced, restarted or disconnected another owned resource");
+        }
+        System.out.printf("[%s] app restart retained id=%s startedAt=%s running=%s bindings=%s%n", identity,
+            entry.getValue(), state.getStartedAt(), state.getRunning(), inspectedBindings(inspected));
+      }
+      if (restarted.getNetworkSettings().getNetworks().values().stream()
+          .noneMatch(containerNetwork -> networkId.equals(containerNetwork.getNetworkID())
+              && containerNetwork.getAliases() != null && containerNetwork.getAliases().contains("app"))) {
+        throw new IllegalStateException("App restart lost the internal app alias");
+      }
+      waitForHttpActorApplication();
+      long restartToReadyMillis = Duration.ofNanos(System.nanoTime() - restartStart).toMillis();
+      waitForActorHosting(0);
+      System.out.printf("[%s] app restarted id=%s oldStartedAt=%s newStartedAt=%s oldEndpoint=%s newEndpoint=%s "
+          + "dockerRestartMillis=%d restartToReadyMillis=%d actorTypes=%s%n", identity, appId,
+          startedAt.get(appId), restarted.getState().getStartedAt(), oldEndpoint, appEndpoint(),
+          dockerRestartMillis, restartToReadyMillis, actorTypes);
+    } finally {
+      System.out.printf("[%s] app restart elapsedMillis=%d%n", identity,
+          Duration.ofNanos(System.nanoTime() - restartStart).toMillis());
+    }
+  }
+
+  private void waitForHttpActorApplication() {
+    HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2)).build();
+    ObjectMapper mapper = new ObjectMapper();
+    Awaitility.await().atMost(Duration.ofMinutes(2)).ignoreExceptions().until(() -> {
+      URI endpoint = appEndpoint();
+      var health = client.send(HttpRequest.newBuilder(endpoint.resolve("/healthz"))
+          .timeout(Duration.ofSeconds(5)).GET().build(), HttpResponse.BodyHandlers.discarding());
+      if (health.statusCode() != 200) {
+        return false;
+      }
+      var config = client.send(HttpRequest.newBuilder(endpoint.resolve("/dapr/config"))
+          .timeout(Duration.ofSeconds(5)).GET().build(), HttpResponse.BodyHandlers.ofString());
+      if (config.statusCode() != 200) {
+        return false;
+      }
+      List<String> registeredTypes = new ArrayList<>();
+      mapper.readTree(config.body()).path("entities").forEach(entity -> registeredTypes.add(entity.asText()));
+      return registeredTypes.containsAll(actorTypes);
+    });
+  }
+
+  private static Map<ExposedPort, List<String>> inspectedBindings(InspectContainerResponse inspected) {
+    Map<ExposedPort, List<String>> bindings = new LinkedHashMap<>();
+    if (inspected.getNetworkSettings() == null || inspected.getNetworkSettings().getPorts() == null
+        || inspected.getNetworkSettings().getPorts().getBindings() == null) {
+      return bindings;
+    }
+    inspected.getNetworkSettings().getPorts().getBindings().forEach((port, mapped) -> bindings.put(port,
+        mapped == null ? List.of() : Arrays.stream(mapped).filter(Objects::nonNull)
+            .map(binding -> binding.getHostIp() + ":" + binding.getHostPortSpec()).sorted().toList()));
+    return bindings;
+  }
+
   private static int inspectedPort(InspectContainerResponse inspected, int internalPort) {
     if (inspected.getNetworkSettings() == null || inspected.getNetworkSettings().getPorts() == null) {
       return 0;
@@ -527,7 +644,16 @@ public final class DaprTestEnvironment implements Startable {
       throw new IllegalStateException("Application is not HTTP: " + protocol);
     }
 
-    return Endpoints.http(app.getHost(), app.getMappedPort(APP_PORT));
+    return Endpoints.http(app.getHost(), actualMappedAppPort());
+  }
+
+  private int actualMappedAppPort() {
+    int port = inspectedPort(DockerClientFactory.instance().client()
+        .inspectContainerCmd(app.getContainerId()).exec(), APP_PORT);
+    if (port == 0) {
+      throw new IllegalStateException("Application has no mapped callback port");
+    }
+    return port;
   }
 
   /**
@@ -536,7 +662,7 @@ public final class DaprTestEnvironment implements Startable {
    */
   public String appAddress() {
     requireApplication();
-    return Endpoints.http(app.getHost(), app.getMappedPort(APP_PORT)).getRawAuthority();
+    return Endpoints.http(app.getHost(), actualMappedAppPort()).getRawAuthority();
   }
 
   private void requireApplication() {

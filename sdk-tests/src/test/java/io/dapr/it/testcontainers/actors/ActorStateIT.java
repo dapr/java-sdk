@@ -9,48 +9,62 @@
  * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  * See the License for the specific language governing permissions and
  * limitations under the License.
-*/
+ */
 
-package io.dapr.it.actors;
+package io.dapr.it.testcontainers.actors;
 
 import io.dapr.actors.ActorId;
+import io.dapr.actors.client.ActorClient;
 import io.dapr.actors.client.ActorProxy;
 import io.dapr.actors.client.ActorProxyBuilder;
-import io.dapr.it.AppRun;
-import io.dapr.it.actors.services.springboot.StatefulActor;
-import io.dapr.it.actors.services.springboot.StatefulActorService;
-import io.dapr.it.containers.BaseContainerIT;
-import io.dapr.testcontainers.DaprContainer;
+import io.dapr.it.testcontainers.actors.services.springboot.StatefulActor;
+import io.dapr.it.testcontainers.actors.services.springboot.StatefulActorService;
+import io.dapr.it.testcontainers.support.DaprTestEnvironment;
+import io.dapr.testcontainers.Component;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.testcontainers.containers.GenericContainer;
+
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
 
 import static io.dapr.it.Retry.callWithRetry;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 
-public class ActorStateIT extends BaseContainerIT {
+@Tag("testcontainers")
+public class ActorStateIT {
 
   private static Logger logger = LoggerFactory.getLogger(ActorStateIT.class);
 
-  private static DaprContainer dapr;
-  private static AppRun app;
+  private static final DaprTestEnvironment ENVIRONMENT = DaprTestEnvironment.forHttpActors(
+      "actor-state-it", StatefulActorService.class, "StatefulActorTest")
+      .withPrerequisite(new GenericContainer<>("redis:7-alpine").withExposedPorts(6379), "redis", List.of(
+          new Component("statestore", "state.redis", "v1", Map.of(
+              "redisHost", "redis:6379", "redisPassword", "", "actorStateStore", "true"))));
+  private static ActorClient actorClient;
 
   @BeforeAll
   public static void start() throws Exception {
-    var pair = startAppAndAttach(
-        "actor-state-it",
-        StatefulActorService.class,
-        AppRun.AppProtocol.HTTP,
-        appPort -> daprBuilder("actor-state-it")
-            .withAppPort(appPort)
-            .withAppChannelAddress("host.testcontainers.internal")
-            .withComponent(redisStateStore(STATE_STORE_NAME)));
-    dapr = pair.dapr();
-    app = pair.app();
-    waitForActorsReady(dapr);
+    ENVIRONMENT.start();
+    actorClient = ENVIRONMENT.actorClient();
+  }
+
+  @AfterAll
+  public static void stop() {
+    try {
+      if (actorClient != null) {
+        actorClient.close();
+      }
+    } finally {
+      ENVIRONMENT.stop();
+    }
   }
 
   @Test
@@ -58,16 +72,12 @@ public class ActorStateIT extends BaseContainerIT {
     String message = "This is a message to be saved and retrieved.";
     String name = "Jon Doe";
     byte[] bytes = new byte[] { 0x1 };
-    ActorId actorId = new ActorId(
-        String.format("%d", System.currentTimeMillis()));
+    ActorId actorId = new ActorId(UUID.randomUUID().toString());
     String actorType = "StatefulActorTest";
     logger.debug("Building proxy ...");
     ActorProxyBuilder<ActorProxy> proxyBuilder =
-        new ActorProxyBuilder(actorType, ActorProxy.class, newActorClient(dapr));
+        new ActorProxyBuilder(actorType, ActorProxy.class, actorClient);
     ActorProxy proxy = proxyBuilder.build(actorId);
-
-    // waiting for actor to be activated
-    Thread.sleep(5000);
 
     // Validate conditional read works.
     callWithRetry(() -> {
@@ -134,18 +144,15 @@ public class ActorStateIT extends BaseContainerIT {
       assertArrayEquals(bytes, result);
     }, 5000);
 
-    logger.debug("Waiting, so actor can be deactivated ...");
-    Thread.sleep(10000);
-
     logger.debug("Restarting app ...");
-    restartApp(app);
+    actorClient.close();
+    actorClient = null;
+    ENVIRONMENT.restartApp();
 
-    // Need new proxy builder because the proxy builder holds the channel.
-    proxyBuilder = new ActorProxyBuilder(actorType, ActorProxy.class, newActorClient(dapr));
+    // A new JVM has no actor state cache. Rebuild the client and proxy for the uncached reads.
+    actorClient = ENVIRONMENT.actorClient();
+    proxyBuilder = new ActorProxyBuilder(actorType, ActorProxy.class, actorClient);
     ActorProxy newProxy = proxyBuilder.build(actorId);
-
-    // waiting for actor to be activated
-    Thread.sleep(2000);
 
     callWithRetry(() -> {
       logger.debug("Invoking readMessage where data is not cached ... ");
