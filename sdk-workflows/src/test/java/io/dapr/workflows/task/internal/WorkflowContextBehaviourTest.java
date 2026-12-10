@@ -111,6 +111,28 @@ class WorkflowContextBehaviourTest {
         .build();
   }
 
+  private static HistoryEvents.HistoryEvent eventRaised(String name, String payload) {
+    HistoryEvents.EventRaisedEvent.Builder raised = HistoryEvents.EventRaisedEvent.newBuilder().setName(name);
+    if (payload != null) {
+      raised.setInput(StringValue.of(payload));
+    }
+    return HistoryEvents.HistoryEvent.newBuilder()
+        .setEventId(-1)
+        .setTimestamp(ts(TEST_INSTANT))
+        .setEventRaised(raised)
+        .build();
+  }
+
+  private static HistoryEvents.HistoryEvent eventSent(int eventId, String targetInstanceId, String name) {
+    return HistoryEvents.HistoryEvent.newBuilder()
+        .setEventId(eventId)
+        .setTimestamp(ts(TEST_INSTANT))
+        .setEventSent(HistoryEvents.EventSentEvent.newBuilder()
+            .setInstanceId(targetInstanceId)
+            .setName(name))
+        .build();
+  }
+
   private static TaskOrchestrationExecutor executor(TaskOrchestration orchestration) {
     TaskOrchestrationFactories factories = new TaskOrchestrationFactories();
     factories.addOrchestration(new TaskOrchestrationFactory() {
@@ -311,6 +333,61 @@ class WorkflowContextBehaviourTest {
     });
 
     assertTrue(message.get().contains("instanceId"), message.get());
+  }
+
+  @Test
+  public void shouldNotSendAnEventAgainWhenItIsReplayedFromHistory() {
+    TaskOrchestration orchestration = ctx -> {
+      ctx.sendEvent("other-instance", "Approval", "the payload");
+      String result = ctx.callActivity("Work", null, String.class).await();
+      ctx.complete(result);
+    };
+
+    TaskOrchestratorResult result = run(orchestration,
+        Arrays.asList(workflowStarted(), executionStarted(),
+            eventSent(0, "other-instance", "Approval"), taskScheduled(1, "Work")),
+        Arrays.asList(taskCompleted(1, "\"done\"")));
+
+    assertTrue(result.getActions().stream().noneMatch(OrchestratorActions.WorkflowAction::hasSendEvent),
+        "the event is already in the history, so it must not be sent a second time");
+    assertEquals(Orchestration.OrchestrationStatus.ORCHESTRATION_STATUS_COMPLETED,
+        completion(result).getWorkflowStatus());
+    assertEquals("\"done\"", completion(result).getResult().getValue());
+  }
+
+  @Test
+  public void shouldReplayASentEventRecordedAfterAnIndefiniteWaitFromAnOlderHistory() {
+    TaskOrchestration orchestration = ctx -> {
+      Task<String> approval = ctx.waitForExternalEvent("Approval", String.class);
+      ctx.sendEvent("other-instance", "Ping", null);
+      ctx.complete(approval.await());
+    };
+
+    // The wait takes sequence ID 0 and its optional timer ID 1, so the event is sent with ID 2. Histories
+    // written before indefinite waits emitted that timer recorded the same event with ID 1.
+    TaskOrchestratorResult result = run(orchestration,
+        Arrays.asList(workflowStarted(), executionStarted(), eventSent(1, "other-instance", "Ping")),
+        Arrays.asList(eventRaised("Approval", "\"approved\"")));
+
+    assertTrue(result.getActions().stream().noneMatch(OrchestratorActions.WorkflowAction::hasSendEvent));
+    assertEquals(Orchestration.OrchestrationStatus.ORCHESTRATION_STATUS_COMPLETED,
+        completion(result).getWorkflowStatus());
+    assertEquals("\"approved\"", completion(result).getResult().getValue());
+  }
+
+  @Test
+  public void shouldFailWhenTheHistorySentAnEventTheCodeNoLongerSends() {
+    // The code now schedules an activity where it used to send an event.
+    TaskOrchestration orchestration = ctx -> ctx.callActivity("Work", null, String.class);
+
+    TaskOrchestratorResult result = run(orchestration,
+        Arrays.asList(workflowStarted(), executionStarted(), eventSent(0, "other-instance", "Approval")),
+        Collections.emptyList());
+
+    OrchestratorActions.CompleteWorkflowAction completion = completion(result);
+    assertEquals(Orchestration.OrchestrationStatus.ORCHESTRATION_STATUS_FAILED, completion.getWorkflowStatus());
+    assertTrue(completion.getFailureDetails().getErrorMessage().contains("Non-deterministic"),
+        completion.getFailureDetails().getErrorMessage());
   }
 
   @Test

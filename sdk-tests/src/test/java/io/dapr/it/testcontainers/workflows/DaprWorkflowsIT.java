@@ -195,6 +195,25 @@ public class DaprWorkflowsIT {
     assertEquals(instanceId, workflowOutput.getWorkflowId());
   }
 
+  @Test
+  public void testSendEventToAnotherWorkflow() throws Exception {
+    String receiverId = workflowClient.scheduleNewWorkflow(SendEventReceiverWorkflow.class);
+    workflowClient.waitForWorkflowStart(receiverId, Duration.ofSeconds(10), false);
+
+    String senderId = workflowClient.scheduleNewWorkflow(SendEventSenderWorkflow.class, receiverId);
+
+    Duration timeout = Duration.ofSeconds(30);
+    WorkflowState senderState = workflowClient.waitForWorkflowCompletion(senderId, timeout, true);
+    assertNotNull(senderState);
+    assertEquals(WorkflowRuntimeStatus.COMPLETED, senderState.getRuntimeStatus());
+    assertEquals("sent", senderState.readOutputAs(String.class));
+
+    WorkflowState receiverState = workflowClient.waitForWorkflowCompletion(receiverId, timeout, true);
+    assertNotNull(receiverState);
+    assertEquals(WorkflowRuntimeStatus.COMPLETED, receiverState.getRuntimeStatus());
+    assertEquals("hello from " + senderId, receiverState.readOutputAs(String.class));
+  }
+
   private TestWorkflowPayload deserialize(String value) throws JsonProcessingException {
     return OBJECT_MAPPER.readValue(value, TestWorkflowPayload.class);
   }
