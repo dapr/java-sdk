@@ -26,6 +26,8 @@ import io.opentelemetry.api.trace.Span;
 import io.opentelemetry.api.trace.SpanContext;
 import io.opentelemetry.api.trace.Tracer;
 import io.opentelemetry.sdk.trace.SdkTracerProvider;
+import io.opentelemetry.sdk.trace.export.SimpleSpanProcessor;
+import io.opentelemetry.sdk.trace.export.SpanExporter;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -71,7 +73,9 @@ public class ActivityRunnerTest {
   }
 
   private static Tracer tracer() {
-    return SdkTracerProvider.builder().build().get("activity-runner-test");
+    return SdkTracerProvider.builder()
+        .addSpanProcessor(SimpleSpanProcessor.create(SpanExporter.noop()))
+        .build().get("activity-runner-test");
   }
 
   private static OrchestratorService.WorkItem workItem(Orchestration.TraceContext traceContext) {
