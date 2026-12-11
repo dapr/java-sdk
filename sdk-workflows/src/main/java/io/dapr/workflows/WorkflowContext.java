@@ -565,6 +565,81 @@ public interface WorkflowContext {
       Class<V> returnType);
 
   /**
+   * Schedules a new detached workflow and returns its instance ID.
+   *
+   * <p>See {@link #scheduleNewDetachedWorkflow(String, Object, String, Instant, WorkflowTaskOptions)} for a full
+   * description.
+   *
+   * @param name the name of the workflow to schedule
+   * @return the instance ID of the detached workflow
+   */
+  default String scheduleNewDetachedWorkflow(String name) {
+    return this.scheduleNewDetachedWorkflow(name, null, null, null, null);
+  }
+
+  /**
+   * Schedules a new detached workflow with the given input and returns its instance ID.
+   *
+   * <p>See {@link #scheduleNewDetachedWorkflow(String, Object, String, Instant, WorkflowTaskOptions)} for a full
+   * description.
+   *
+   * @param name  the name of the workflow to schedule
+   * @param input the serializable input to send to the detached workflow
+   * @return the instance ID of the detached workflow
+   */
+  default String scheduleNewDetachedWorkflow(String name, @Nullable Object input) {
+    return this.scheduleNewDetachedWorkflow(name, input, null, null, null);
+  }
+
+  /**
+   * Schedules a new detached workflow with the given input and instance ID, and returns its instance ID.
+   *
+   * <p>See {@link #scheduleNewDetachedWorkflow(String, Object, String, Instant, WorkflowTaskOptions)} for a full
+   * description.
+   *
+   * @param name       the name of the workflow to schedule
+   * @param input      the serializable input to send to the detached workflow
+   * @param instanceID the unique ID of the detached workflow, or {@code null} to generate one
+   * @return the instance ID of the detached workflow
+   */
+  default String scheduleNewDetachedWorkflow(String name, @Nullable Object input, @Nullable String instanceID) {
+    return this.scheduleNewDetachedWorkflow(name, input, instanceID, null, null);
+  }
+
+  /**
+   * Schedules a new workflow that is fully decoupled from this one, and returns its instance ID.
+   *
+   * <p>Unlike {@link #callChildWorkflow}, the new workflow has no parent: its result and failure do not flow back
+   * to this workflow, terminating this workflow does not terminate it, and there is no {@link Task} to await. The
+   * instance ID is returned immediately. To observe the detached workflow, use external events or the workflow
+   * client with the returned instance ID.
+   *
+   * <p>When {@code instanceID} is {@code null}, a deterministic ID of the form {@code <this instance ID>-<n>} is
+   * generated, where {@code n} counts the generated IDs in this execution.
+   *
+   * <p>When the call is replayed, it returns the instance ID recorded in the workflow history for that call, even
+   * if a different {@code instanceID} is passed. This keeps a rerun of this workflow, which executes under a new
+   * instance ID, from scheduling the detached workflow a second time.
+   *
+   * @param name       the name of the workflow to schedule
+   * @param input      the serializable input to send to the detached workflow
+   * @param instanceID the unique ID of the detached workflow, or {@code null} to generate one
+   * @param startTime  the time at which the detached workflow should start, or {@code null} to start immediately
+   * @param options    the app ID to route to; retry and history propagation options are not supported
+   * @return the instance ID of the detached workflow
+   * @throws IllegalArgumentException if {@code instanceID} is blank, or {@code options} sets a retry policy, a
+   *                                  retry handler, or a history propagation scope
+   */
+  default String scheduleNewDetachedWorkflow(
+      String name,
+      @Nullable Object input,
+      @Nullable String instanceID,
+      @Nullable Instant startTime,
+      @Nullable WorkflowTaskOptions options) {
+    throw new UnsupportedOperationException("Detached workflows are not supported by this workflow context.");
+  }
+
+  /**
    * Waits for an event to be raised named {@code name} and returns a {@link Task} that completes when the event is
    * received or is canceled when {@code timeout} expires.
    *
