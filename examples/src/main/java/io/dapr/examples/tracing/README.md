@@ -237,47 +237,50 @@ dapr run --app-id tracingdemoproxy --app-port 3001   -- java -jar target/dapr-ja
 
 ### Running the InvokeClient app
 
-This sample code uses the Dapr SDK for invoking two remote methods (`proxy_echo` and `proxy_sleep`). It is also instrumented with OpenTelemetry. See the code snippet below:
+This sample code invokes two remote methods (`proxy_echo` and `proxy_sleep`) through Dapr. It is also instrumented with OpenTelemetry, without blocking on each call. See the code snippet below:
 
 ```java
 public class InvokeClient {
 
-private static final String SERVICE_APP_ID = "tracingdemoproxy";
+  private static final String SERVICE_APP_ID = "tracingdemoproxy";
 ///...
   public static void main(String[] args) throws Exception {
-    final OpenTelemetry openTelemetry = OpenTelemetryConfig.createOpenTelemetry();
-    final Tracer tracer = openTelemetry.getTracer(InvokeClient.class.getCanonicalName());
+    OpenTelemetrySdk openTelemetrySdk = OpenTelemetryConfig.createOpenTelemetry();
+    Tracer tracer = openTelemetrySdk.getTracer(InvokeClient.class.getCanonicalName());
+    ///...
+    Mono.using(
+        () -> tracer.spanBuilder("Example's Main").setSpanKind(SpanKind.CLIENT).startSpan(),
+        span -> invokeServices(httpClient, baseUrl, Context.current().with(span), args),
+        Span::end)
+        .block();
 
-    Span span = tracer.spanBuilder("Example's Main").setSpanKind(Span.Kind.CLIENT).startSpan();
-    try (DaprClient client = (new DaprClientBuilder()).build()) {
-      for (String message : args) {
-        try (Scope scope = span.makeCurrent()) {
-          InvokeMethodRequest request = new InvokeMethodRequest(SERVICE_APP_ID, "proxy_echo")
-              .setBody(message)
-              .setHttpExtension(HttpExtension.POST);
-          client.invokeMethod(request, TypeRef.get(byte[].class))
-            .map(r -> {
-              System.out.println(new String(r));
-              return r;
-            })
-            .flatMap(r -> {
-              InvokeMethodRequest sleepRequest = new InvokeMethodRequest(SERVICE_APP_ID, "proxy_sleep")
-                  .setHttpExtension(HttpExtension.POST);
-              return client.invokeMethod(sleepRequest, TypeRef.get(Void.class));
-            }).subscriberContext(getReactorContext()).block();
-        }
-      }
-    }
-    span.end();
-    shutdown();
-    System.out.println("Done");
+    openTelemetrySdk.getSdkTracerProvider().shutdown();
+    ///...
+  }
+
+  private static Mono<Void> invokeServices(
+      HttpClient httpClient, String baseUrl, Context tracingContext, String[] messages) {
+    return Flux.fromArray(messages)
+        .concatMap(message -> {
+          // Builds the proxy_echo and proxy_sleep requests and injects tracingContext into their headers.
+          ///...
+          return Mono.fromFuture(() -> httpClient.sendAsync(
+                  echoBuilder.build(), HttpResponse.BodyHandlers.ofByteArray()))
+              .doOnNext(response -> System.out.println(new String(response.body())))
+              .then(Mono.fromFuture(() -> httpClient.sendAsync(
+                  sleepBuilder.build(), HttpResponse.BodyHandlers.discarding())))
+              .then();
+        })
+        .then();
   }
 ///...
 }
 ```
 
-The class knows the app id for the remote application. It uses the `invokeMethod` method to invoke API calls on the service endpoint. The request object includes an instance of `io.opentelemetry.context.Context` for the proper tracing headers to be propagated.
- 
+`Mono.using()` manages the parent span's lifecycle: the span starts when the pipeline is subscribed to, and ends when the pipeline completes or fails. Only `main` waits for the pipeline with `block()`, so the program does not exit early. The calls themselves do not block.
+
+Reactor can run each step on a different thread, so the parent span is not made current with `Span.makeCurrent()`. Instead, `Context.current().with(span)` is passed explicitly, and its tracing headers are injected into every request. That keeps both calls under the "Example's Main" span.
+
 Execute the follow script in order to run the InvokeClient example, passing two messages for the remote method:
 
 <!-- STEP
