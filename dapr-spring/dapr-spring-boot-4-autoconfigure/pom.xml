@@ -23,6 +23,23 @@
 
   <dependencyManagement>
     <dependencies>
+      <!-- The root pom pins Tomcat 10.1.x for the Spring Boot 3 modules, and an inherited entry beats the
+           Spring Boot BOM import below. Spring Boot 4 needs Tomcat 11, so pin the version Spring Boot 4.0.9 manages. -->
+      <dependency>
+        <groupId>org.apache.tomcat.embed</groupId>
+        <artifactId>tomcat-embed-core</artifactId>
+        <version>11.0.27</version>
+      </dependency>
+      <dependency>
+        <groupId>org.apache.tomcat.embed</groupId>
+        <artifactId>tomcat-embed-el</artifactId>
+        <version>11.0.27</version>
+      </dependency>
+      <dependency>
+        <groupId>org.apache.tomcat.embed</groupId>
+        <artifactId>tomcat-embed-websocket</artifactId>
+        <version>11.0.27</version>
+      </dependency>
       <!-- Override Jackson 3.x for CVE SNYK-JAVA-TOOLSJACKSONCORE-15907550 and CVE-2026-54512..54518 (must precede SB BOM) -->
       <dependency>
         <groupId>tools.jackson</groupId>
