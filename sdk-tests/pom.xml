@@ -308,6 +308,8 @@
                     <include name="io/dapr/it/actors/services/springboot/StatefulActorImpl$*.class"/>
                     <include name="io/dapr/it/actors/services/springboot/StatefulActorService.class"/>
                     <include name="io/dapr/it/actors/services/springboot/StatefulActorService$*.class"/>
+                    <include name="io/dapr/it/actors/ActorReminderFailoverIT.class"/>
+                    <include name="io/dapr/it/actors/ActorReminderFailoverIT$*.class"/>
                     <include name="io/dapr/it/actors/app/MyActor.class"/>
                     <include name="io/dapr/it/actors/app/MyActor$*.class"/>
                     <include name="io/dapr/it/actors/app/MyActorBase.class"/>
