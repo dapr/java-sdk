@@ -36,8 +36,17 @@ jobs:
       id: managed
       run: |
         pom=$(curl -sSfL "https://repo1.maven.org/maven2/org/springframework/boot/spring-boot-dependencies/${{ matrix.spring-boot-version }}/spring-boot-dependencies-${{ matrix.spring-boot-version }}.pom")
-        prop() { echo "$pom" | sed -n "s:.*<$1>\(.*\)</$1>.*:\1:p"; }
-        echo "args=-Djackson.version=$(prop jackson-2-bom.version) -Djackson3.version=$(prop jackson-bom.version) -Dnetty.version=$(prop netty.version) -Dopentelemetry.version=$(prop opentelemetry.version)" | tee -a "$GITHUB_OUTPUT"
+        prop() {
+          v=$(echo "$pom" | sed -n "s:.*<$1>\(.*\)</$1>.*:\1:p")
+          # Fail on anything that is not a plain Maven version, so nothing else reaches the mvn command line.
+          [[ "$v" =~ ^[0-9][0-9A-Za-z.-]*$ ]] || { echo "::error::unexpected $1 value: '$v'" >&2; exit 1; }
+          echo "$v"
+        }
+        jackson2=$(prop jackson-2-bom.version)
+        jackson3=$(prop jackson-bom.version)
+        netty=$(prop netty.version)
+        otel=$(prop opentelemetry.version)
+        echo "args=-Djackson.version=$jackson2 -Djackson3.version=$jackson3 -Dnetty.version=$netty -Dopentelemetry.version=$otel" | tee -a "$GITHUB_OUTPUT"
     - name: Integration tests using Spring Boot ${{ matrix.spring-boot-version }}
       id: integration_tests
       uses: nick-fields/retry@v4
@@ -45,7 +54,8 @@ jobs:
         max_attempts: 2
         timeout_minutes: 25
         retry_wait_seconds: 15
-        command: PRODUCT_SPRING_BOOT_VERSION=${{ matrix.spring-boot-version }} ./mvnw -B -pl !sdk-workflows -Pintegration-tests ${{ steps.managed.outputs.args }} clean dependency:copy-dependencies verify
+        # Build only the test modules, so the SDK comes from the artifacts installed above with the baseline versions.
+        command: PRODUCT_SPRING_BOOT_VERSION=${{ matrix.spring-boot-version }} ./mvnw -B -Pintegration-tests -pl sdk-tests,spring-boot-examples,spring-boot-sdk-tests -amd ${{ steps.managed.outputs.args }} clean dependency:copy-dependencies verify
     - name: Upload test reports on failure
       if: ${{ failure() && steps.integration_tests.conclusion == 'failure' }}
       uses: actions/upload-artifact@v7
