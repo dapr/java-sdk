@@ -271,6 +271,11 @@ class DetachedWorkflowTest {
             .setName("Notify")
             .build())
         .build());
+    past.add(HistoryEvents.HistoryEvent.newBuilder()
+        .setEventId(1)
+        .setTimestamp(Timestamp.newBuilder().setSeconds(1000).build())
+        .setTaskScheduled(HistoryEvents.TaskScheduledEvent.newBuilder().setName("After").build())
+        .build());
 
     TaskOrchestratorResult result = run(null, ctx -> {
       ctx.scheduleNewDetachedWorkflow("Audit", null, "detached-1");
@@ -279,6 +284,8 @@ class DetachedWorkflowTest {
 
     assertNonDeterministic(result, "Notify");
     assertTrue(completion(result).getFailureDetails().getErrorMessage().contains("Audit"));
+    // The activity is already in history: sending it again would get the whole turn rejected.
+    assertEquals(1, result.getActions().size(), "only the failure must be sent");
   }
 
   @Test
@@ -326,7 +333,7 @@ class DetachedWorkflowTest {
     past.add(detachedCreated(1, "original-1"));
 
     List<String> ids = new ArrayList<>();
-    run(null, ctx -> {
+    TaskOrchestratorResult result = run(null, ctx -> {
       ids.clear();
       ids.add(ctx.scheduleNewDetachedWorkflow("Detached"));
       ids.add(ctx.scheduleNewDetachedWorkflow("Detached"));
@@ -334,6 +341,32 @@ class DetachedWorkflowTest {
     }, past, List.of());
 
     assertEquals(List.of("original-0", "original-1"), ids);
+    assertStillRunning(result);
+  }
+
+  @Test
+  void matchesRecordedSpawnsByEventIdWhenHistoryHasThemOutOfOrder() {
+    // A retried partial dispatch records the first spawn after the second.
+    List<HistoryEvents.HistoryEvent> past = new ArrayList<>(started("rerun"));
+    past.add(detachedCreated(1, "original-1"));
+    past.add(detachedCreated(0, "original-0"));
+
+    List<String> ids = new ArrayList<>();
+    TaskOrchestratorResult result = run(null, ctx -> {
+      ids.clear();
+      ids.add(ctx.scheduleNewDetachedWorkflow("Detached"));
+      ids.add(ctx.scheduleNewDetachedWorkflow("Detached"));
+      ctx.callActivity("After", null, String.class).await();
+    }, past, List.of());
+
+    assertEquals(List.of("original-0", "original-1"), ids);
+    assertStillRunning(result);
+  }
+
+  private static void assertStillRunning(TaskOrchestratorResult result) {
+    assertTrue(result.getActions().stream().noneMatch(OrchestratorActions.WorkflowAction::hasCompleteWorkflow),
+        "the workflow must not complete");
+    assertEquals(List.of(), spawnedInstanceIds(result), "every recorded spawn must be retired");
   }
 
   private static void assertNonDeterministic(TaskOrchestratorResult result, String recordedInstanceId) {

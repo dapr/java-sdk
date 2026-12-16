@@ -187,9 +187,9 @@ public final class TaskOrchestrationExecutor {
       // The orchestrator threw an unhandled exception - fail it
       // TODO: What's the right way to log this?
       logger.warning("The orchestrator failed with an unhandled exception: " + e);
-      if (context.detachedReplayFailed && context.isComplete) {
-        // The workflow completed before the recorded detached workflow was checked, for example because it
-        // schedules one and then completes. The replay failure replaces that completion.
+      if (context.detachedReplayFailed) {
+        // Only the failure is sent. The other pending actions can repeat ones history already has, which the
+        // runtime rejects, or hold a completion made before the recorded detached workflow was checked.
         context.pendingActions.clear();
         context.isComplete = false;
       }

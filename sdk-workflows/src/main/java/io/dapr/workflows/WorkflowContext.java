@@ -615,11 +615,19 @@ public interface WorkflowContext {
    * client with the returned instance ID.
    *
    * <p>When {@code instanceID} is {@code null}, a deterministic ID of the form {@code <this instance ID>-<n>} is
-   * generated, where {@code n} counts the generated IDs in this execution.
+   * generated, where {@code n} counts the generated IDs in this execution. The count restarts after
+   * {@link #continueAsNew}, so pass an {@code instanceID} that is unique per execution when scheduling detached
+   * workflows across continue-as-new.
+   *
+   * <p>The call does not wait for the detached workflow to start. If a workflow with the same instance ID is still
+   * running, the detached workflow is not started: the runtime logs a warning, and this workflow is not told. A
+   * completed workflow with the same instance ID is replaced.
    *
    * <p>When the call is replayed, it returns the instance ID recorded in the workflow history for that call, even
    * if a different {@code instanceID} is passed. This keeps a rerun of this workflow, which executes under a new
-   * instance ID, from scheduling the detached workflow a second time.
+   * instance ID, from scheduling the detached workflow a second time: an ID derived from the instance ID or from
+   * {@link #newUuid()} changes on a rerun. A different {@code name} cannot come from a rerun, so it fails the
+   * workflow as non-deterministic.
    *
    * @param name       the name of the workflow to schedule
    * @param input      the serializable input to send to the detached workflow
