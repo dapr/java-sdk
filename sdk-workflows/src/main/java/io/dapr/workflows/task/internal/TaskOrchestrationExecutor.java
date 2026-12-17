@@ -187,16 +187,20 @@ public final class TaskOrchestrationExecutor {
       // The orchestrator threw an unhandled exception - fail it
       // TODO: What's the right way to log this?
       logger.warning("The orchestrator failed with an unhandled exception: " + e);
-      if (context.detachedReplayFailed) {
-        // Only the failure is sent. The other pending actions can repeat ones history already has, which the
-        // runtime rejects, or hold a completion made before the recorded detached workflow was checked.
-        context.pendingActions.clear();
-        context.isComplete = false;
+      if (context.detachedReplayFailure == null) {
+        context.fail(new WorkflowFailureDetails(e));
       }
-      context.fail(new WorkflowFailureDetails(e));
     }
 
-    if ((context.continuedAsNew && !context.isComplete) || (completed
+    if (context.detachedReplayFailure != null) {
+      // Checked on every exit, because workflow code can catch the failure and complete, continue as new or wait.
+      // Only the failure is sent. The other pending actions can repeat ones history already has, which the
+      // runtime rejects, or hold a completion made before the recorded detached workflow was checked.
+      context.pendingActions.clear();
+      context.isComplete = false;
+      context.continuedAsNew = false;
+      context.fail(new WorkflowFailureDetails(context.detachedReplayFailure));
+    } else if ((context.continuedAsNew && !context.isComplete) || (completed
         && context.pendingActionsOnlyObsoleteEventTimers() && !context.waitingForEvents())) {
       // There are no further actions for the orchestrator to take so auto-complete the orchestration.
       // Timers guarding already-resolved event waits no longer represent
@@ -223,7 +227,7 @@ public final class TaskOrchestrationExecutor {
     private int newUuidCounter;
     private int defaultDetachedWorkflowCounter;
     private int detachedCallIndex;
-    private boolean detachedReplayFailed;
+    private NonDeterministicOrchestratorException detachedReplayFailure;
     private final List<HistoryEvents.HistoryEvent> recordedDetachedEvents = new ArrayList<>();
     private final Set<Integer> retiredDetachedEventIds = new HashSet<>();
     private String appId;
@@ -1236,8 +1240,7 @@ public final class TaskOrchestrationExecutor {
         // History contradicts this spawn, so it must not be sent.
         this.pendingActions.remove(taskId);
       }
-      this.detachedReplayFailed = true;
-      throw new NonDeterministicOrchestratorException(String.format(
+      this.detachedReplayFailure = new NonDeterministicOrchestratorException(String.format(
           "Non-deterministic orchestrator detected: a history event scheduling a detached workflow with "
               + "sequence ID %d, name '%s' and instance ID '%s' was replayed but the current orchestrator "
               + "implementation %s. "
@@ -1249,6 +1252,7 @@ public final class TaskOrchestrationExecutor {
               ? "scheduled workflow '" + taskAction.getCreateDetachedWorkflow().getName() + "' with instance ID '"
                   + taskAction.getCreateDetachedWorkflow().getInstanceId() + "' instead"
               : "didn't actually schedule this detached workflow"));
+      throw this.detachedReplayFailure;
     }
 
     private void handleSubOrchestrationCompleted(HistoryEvents.HistoryEvent e) {
@@ -1822,7 +1826,7 @@ public final class TaskOrchestrationExecutor {
         } catch (OrchestratorBlockedException ex) {
           throw ex;
         } catch (NonDeterministicOrchestratorException ex) {
-          if (ContextImplTask.this.detachedReplayFailed) {
+          if (ContextImplTask.this.detachedReplayFailure != null) {
             throw ex;
           }
         } catch (Exception ignored) {
@@ -2006,7 +2010,7 @@ public final class TaskOrchestrationExecutor {
           throw exception;
         } catch (NonDeterministicOrchestratorException exception) {
           // A detached spawn that history contradicts must fail the workflow rather than be ignored.
-          if (ContextImplTask.this.detachedReplayFailed) {
+          if (ContextImplTask.this.detachedReplayFailure != null) {
             throw exception;
           }
         } catch (Exception e) {

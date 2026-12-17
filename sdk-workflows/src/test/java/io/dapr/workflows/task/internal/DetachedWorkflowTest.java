@@ -308,6 +308,55 @@ class DetachedWorkflowTest {
   }
 
   @Test
+  void failsWhenWorkflowCodeCatchesTheReplayFailureAndCompletes() {
+    TaskOrchestratorResult result = run(null, ctx -> {
+      try {
+        ctx.scheduleNewDetachedWorkflow("Audit", null, "detached-1");
+        ctx.callActivity("After", null, String.class).await();
+      } catch (Exception e) {
+        // Swallowed on purpose: the replay failure must still fail the workflow.
+      }
+      ctx.complete("done");
+    }, renamedSpawnThenActivity(), List.of());
+
+    assertNonDeterministic(result, "Notify");
+    assertEquals(1, result.getActions().size(), "only the failure must be sent");
+  }
+
+  @Test
+  void failsWhenWorkflowCodeCatchesTheReplayFailureAndWaits() {
+    TaskOrchestratorResult result = run(null, ctx -> {
+      try {
+        ctx.scheduleNewDetachedWorkflow("Audit", null, "detached-1");
+        ctx.callActivity("After", null, String.class).await();
+      } catch (Exception e) {
+        // Swallowed on purpose: the replay failure must still fail the workflow.
+      }
+      ctx.callActivity("Fallback", null, String.class).await();
+    }, renamedSpawnThenActivity(), List.of());
+
+    assertNonDeterministic(result, "Notify");
+    assertEquals(1, result.getActions().size(), "only the failure must be sent");
+  }
+
+  @Test
+  void failsWhenWorkflowCodeCatchesTheReplayFailureAndContinuesAsNew() {
+    TaskOrchestratorResult result = run(null, ctx -> {
+      try {
+        ctx.scheduleNewDetachedWorkflow("Audit", null, "detached-1");
+        ctx.callActivity("After", null, String.class).await();
+      } catch (Exception e) {
+        // Swallowed on purpose: the replay failure must still fail the workflow.
+      }
+      ctx.continueAsNew(null);
+    }, renamedSpawnThenActivity(), List.of());
+
+    assertNonDeterministic(result, "Notify");
+    assertEquals(1, result.getActions().size(), "only the failure must be sent");
+    assertEquals(0, completion(result).getCarryoverEventsCount());
+  }
+
+  @Test
   void keepsACallNewWhenItsEventIsMissingFromHistory() {
     // The first spawn's dispatch failed, so only the second one (event ID 1) was recorded.
     List<HistoryEvents.HistoryEvent> past = new ArrayList<>(started("parent-1"));
@@ -408,6 +457,23 @@ class DetachedWorkflowTest {
                 .setWorkflowInstance(Orchestration.WorkflowInstance.newBuilder().setInstanceId(instanceId).build())
                 .build())
             .build());
+  }
+
+  /** History of a spawn of workflow "Notify" as "detached-1", then activity "After". */
+  private static List<HistoryEvents.HistoryEvent> renamedSpawnThenActivity() {
+    List<HistoryEvents.HistoryEvent> past = new ArrayList<>(started("parent-1"));
+    past.add(detachedCreated(0, "detached-1").toBuilder()
+        .setDetachedWorkflowInstanceCreated(HistoryEvents.DetachedWorkflowInstanceCreatedEvent.newBuilder()
+            .setInstanceId("detached-1")
+            .setName("Notify")
+            .build())
+        .build());
+    past.add(HistoryEvents.HistoryEvent.newBuilder()
+        .setEventId(1)
+        .setTimestamp(Timestamp.newBuilder().setSeconds(1000).build())
+        .setTaskScheduled(HistoryEvents.TaskScheduledEvent.newBuilder().setName("After").build())
+        .build());
+    return past;
   }
 
   private static HistoryEvents.HistoryEvent detachedCreated(int eventId, String instanceId) {
