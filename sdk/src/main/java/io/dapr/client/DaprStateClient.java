@@ -37,10 +37,11 @@ import reactor.core.publisher.Mono;
 import java.io.IOException;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 import java.util.stream.Collectors;
 
 /**
- * Runs the state management calls of {@link DaprClientImpl} and maps their protos.
+ * Runs the state management calls of {@link DaprClientImpl} and {@link DaprAsyncClientImpl} and maps their protos.
  */
 final class DaprStateClient {
 
@@ -77,95 +78,126 @@ final class DaprStateClient {
 
   <T> Mono<State<T>> getState(GetStateRequest request, TypeRef<T> type) {
     try {
-      final String stateStoreName = request.getStoreName();
-      final String key = request.getKey();
-      final StateOptions options = request.getStateOptions();
-      final Map<String, String> metadata = request.getMetadata();
-
-      if ((stateStoreName == null) || (stateStoreName.trim().isEmpty())) {
-        throw new IllegalArgumentException("State store name cannot be null or empty.");
-      }
-      if ((key == null) || (key.trim().isEmpty())) {
-        throw new IllegalArgumentException("Key cannot be null or empty.");
-      }
-      DaprStateProtos.GetStateRequest.Builder builder = DaprStateProtos.GetStateRequest.newBuilder()
-          .setStoreName(stateStoreName)
-          .setKey(key);
-      if (metadata != null) {
-        builder.putAllMetadata(metadata);
-      }
-      if (options != null && options.getConsistency() != null) {
-        builder.setConsistency(getGrpcStateConsistency(options));
-      }
-
-      DaprStateProtos.GetStateRequest envelope = builder.build();
+      DaprStateProtos.GetStateRequest envelope = toGetStateProto(request);
 
       return Mono.deferContextual(
           context ->
               grpcCalls.<DaprStateProtos.GetStateResponse>createMono(
                   it -> grpcCalls.intercept(context).getState(envelope, it)
               )
-      ).map(
-          it -> {
-            try {
-              return buildStateKeyValue(it, key, options, type);
-            } catch (IOException ex) {
-              throw DaprException.propagate(ex);
-            }
-          }
-      );
+      ).map(it -> toState(it, request, type));
     } catch (Exception ex) {
       return DaprException.wrapMono(ex);
     }
   }
 
+  <T> CompletableFuture<State<T>> getStateAsync(GetStateRequest request, TypeRef<T> type) {
+    try {
+      DaprStateProtos.GetStateRequest envelope = toGetStateProto(request);
+
+      return grpcCalls.<DaprStateProtos.GetStateResponse, State<T>>createFuture(
+          (stub, it) -> stub.getState(envelope, it), it -> toState(it, request, type));
+    } catch (Exception ex) {
+      return CompletableFuture.failedFuture(DaprException.propagate(ex));
+    }
+  }
+
+  private DaprStateProtos.GetStateRequest toGetStateProto(GetStateRequest request) {
+    final String stateStoreName = request.getStoreName();
+    final String key = request.getKey();
+    final StateOptions options = request.getStateOptions();
+    final Map<String, String> metadata = request.getMetadata();
+
+    if ((stateStoreName == null) || (stateStoreName.trim().isEmpty())) {
+      throw new IllegalArgumentException("State store name cannot be null or empty.");
+    }
+    if ((key == null) || (key.trim().isEmpty())) {
+      throw new IllegalArgumentException("Key cannot be null or empty.");
+    }
+    DaprStateProtos.GetStateRequest.Builder builder = DaprStateProtos.GetStateRequest.newBuilder()
+        .setStoreName(stateStoreName)
+        .setKey(key);
+    if (metadata != null) {
+      builder.putAllMetadata(metadata);
+    }
+    if (options != null && options.getConsistency() != null) {
+      builder.setConsistency(getGrpcStateConsistency(options));
+    }
+
+    return builder.build();
+  }
+
+  private <T> State<T> toState(DaprStateProtos.GetStateResponse response, GetStateRequest request, TypeRef<T> type) {
+    try {
+      return buildStateKeyValue(response, request.getKey(), request.getStateOptions(), type);
+    } catch (IOException ex) {
+      throw DaprException.propagate(ex);
+    }
+  }
+
   <T> Mono<List<State<T>>> getBulkState(GetBulkStateRequest request, TypeRef<T> type) {
     try {
-      final String stateStoreName = request.getStoreName();
-      final List<String> keys = request.getKeys();
-      final int parallelism = request.getParallelism();
-      final Map<String, String> metadata = request.getMetadata();
-      if ((stateStoreName == null) || (stateStoreName.trim().isEmpty())) {
-        throw new IllegalArgumentException("State store name cannot be null or empty.");
-      }
-      if (keys == null || keys.isEmpty()) {
-        throw new IllegalArgumentException("Key cannot be null or empty.");
-      }
-
-      if (parallelism < 0) {
-        throw new IllegalArgumentException("Parallelism cannot be negative.");
-      }
-      DaprStateProtos.GetBulkStateRequest.Builder builder = DaprStateProtos.GetBulkStateRequest.newBuilder()
-          .setStoreName(stateStoreName)
-          .addAllKeys(keys)
-          .setParallelism(parallelism);
-      if (metadata != null) {
-        builder.putAllMetadata(metadata);
-      }
-
-      DaprStateProtos.GetBulkStateRequest envelope = builder.build();
+      DaprStateProtos.GetBulkStateRequest envelope = toGetBulkStateProto(request);
 
       return Mono.deferContextual(
           context -> grpcCalls.<DaprStateProtos.GetBulkStateResponse>createMono(it -> grpcCalls.intercept(context)
               .getBulkState(envelope, it)
           )
-      ).map(
-          it ->
-              it
-                  .getItemsList()
-                  .stream()
-                  .map(b -> {
-                    try {
-                      return buildStateKeyValue(b, type);
-                    } catch (Exception e) {
-                      throw DaprException.propagate(e);
-                    }
-                  })
-                  .collect(Collectors.toList())
-      );
+      ).map(it -> toStates(it, type));
     } catch (Exception ex) {
       return DaprException.wrapMono(ex);
     }
+  }
+
+  <T> CompletableFuture<List<State<T>>> getBulkStateAsync(GetBulkStateRequest request, TypeRef<T> type) {
+    try {
+      DaprStateProtos.GetBulkStateRequest envelope = toGetBulkStateProto(request);
+
+      return grpcCalls.<DaprStateProtos.GetBulkStateResponse, List<State<T>>>createFuture(
+          (stub, it) -> stub.getBulkState(envelope, it), it -> toStates(it, type));
+    } catch (Exception ex) {
+      return CompletableFuture.failedFuture(DaprException.propagate(ex));
+    }
+  }
+
+  private static DaprStateProtos.GetBulkStateRequest toGetBulkStateProto(GetBulkStateRequest request) {
+    final String stateStoreName = request.getStoreName();
+    final List<String> keys = request.getKeys();
+    final int parallelism = request.getParallelism();
+    final Map<String, String> metadata = request.getMetadata();
+    if ((stateStoreName == null) || (stateStoreName.trim().isEmpty())) {
+      throw new IllegalArgumentException("State store name cannot be null or empty.");
+    }
+    if (keys == null || keys.isEmpty()) {
+      throw new IllegalArgumentException("Key cannot be null or empty.");
+    }
+
+    if (parallelism < 0) {
+      throw new IllegalArgumentException("Parallelism cannot be negative.");
+    }
+    DaprStateProtos.GetBulkStateRequest.Builder builder = DaprStateProtos.GetBulkStateRequest.newBuilder()
+        .setStoreName(stateStoreName)
+        .addAllKeys(keys)
+        .setParallelism(parallelism);
+    if (metadata != null) {
+      builder.putAllMetadata(metadata);
+    }
+
+    return builder.build();
+  }
+
+  private <T> List<State<T>> toStates(DaprStateProtos.GetBulkStateResponse response, TypeRef<T> type) {
+    return response
+        .getItemsList()
+        .stream()
+        .map(b -> {
+          try {
+            return buildStateKeyValue(b, type);
+          } catch (Exception e) {
+            throw DaprException.propagate(e);
+          }
+        })
+        .collect(Collectors.toList());
   }
 
   private <T> State<T> buildStateKeyValue(
@@ -213,27 +245,7 @@ final class DaprStateClient {
 
   Mono<Void> executeStateTransaction(ExecuteStateTransactionRequest request) {
     try {
-      final String stateStoreName = request.getStateStoreName();
-      final List<TransactionalStateOperation<?>> operations = request.getOperations();
-      final Map<String, String> metadata = request.getMetadata();
-      if ((stateStoreName == null) || (stateStoreName.trim().isEmpty())) {
-        throw new IllegalArgumentException("State store name cannot be null or empty.");
-      }
-      DaprStateProtos.ExecuteStateTransactionRequest.Builder builder = DaprStateProtos.ExecuteStateTransactionRequest
-          .newBuilder();
-      builder.setStoreName(stateStoreName);
-      if (metadata != null) {
-        builder.putAllMetadata(metadata);
-      }
-      for (TransactionalStateOperation<?> operation : operations) {
-        DaprStateProtos.TransactionalStateOperation.Builder operationBuilder = DaprStateProtos
-            .TransactionalStateOperation
-            .newBuilder();
-        operationBuilder.setOperationType(operation.getOperation().toString().toLowerCase());
-        operationBuilder.setRequest(buildStateRequest(operation.getRequest()).build());
-        builder.addOperations(operationBuilder.build());
-      }
-      DaprStateProtos.ExecuteStateTransactionRequest req = builder.build();
+      DaprStateProtos.ExecuteStateTransactionRequest req = toTransactionProto(request);
 
       return Mono.deferContextual(
           context -> grpcCalls.<Empty>createMono(it -> grpcCalls.intercept(context)
@@ -244,19 +256,44 @@ final class DaprStateClient {
     }
   }
 
+  CompletableFuture<Void> executeStateTransactionAsync(ExecuteStateTransactionRequest request) {
+    try {
+      DaprStateProtos.ExecuteStateTransactionRequest req = toTransactionProto(request);
+
+      return grpcCalls.<Empty, Void>createFuture((stub, it) -> stub.executeStateTransaction(req, it), it -> null);
+    } catch (Exception e) {
+      return CompletableFuture.failedFuture(DaprException.propagate(e));
+    }
+  }
+
+  private DaprStateProtos.ExecuteStateTransactionRequest toTransactionProto(ExecuteStateTransactionRequest request)
+      throws IOException {
+    final String stateStoreName = request.getStateStoreName();
+    final List<TransactionalStateOperation<?>> operations = request.getOperations();
+    final Map<String, String> metadata = request.getMetadata();
+    if ((stateStoreName == null) || (stateStoreName.trim().isEmpty())) {
+      throw new IllegalArgumentException("State store name cannot be null or empty.");
+    }
+    DaprStateProtos.ExecuteStateTransactionRequest.Builder builder = DaprStateProtos.ExecuteStateTransactionRequest
+        .newBuilder();
+    builder.setStoreName(stateStoreName);
+    if (metadata != null) {
+      builder.putAllMetadata(metadata);
+    }
+    for (TransactionalStateOperation<?> operation : operations) {
+      DaprStateProtos.TransactionalStateOperation.Builder operationBuilder = DaprStateProtos
+          .TransactionalStateOperation
+          .newBuilder();
+      operationBuilder.setOperationType(operation.getOperation().toString().toLowerCase());
+      operationBuilder.setRequest(buildStateRequest(operation.getRequest()).build());
+      builder.addOperations(operationBuilder.build());
+    }
+    return builder.build();
+  }
+
   Mono<Void> saveBulkState(SaveStateRequest request) {
     try {
-      final String stateStoreName = request.getStoreName();
-      final List<State<?>> states = request.getStates();
-      if ((stateStoreName == null) || (stateStoreName.trim().isEmpty())) {
-        throw new IllegalArgumentException("State store name cannot be null or empty.");
-      }
-      DaprStateProtos.SaveStateRequest.Builder builder = DaprStateProtos.SaveStateRequest.newBuilder();
-      builder.setStoreName(stateStoreName);
-      for (State<?> state : states) {
-        builder.addStates(buildStateRequest(state).build());
-      }
-      DaprStateProtos.SaveStateRequest req = builder.build();
+      DaprStateProtos.SaveStateRequest req = toSaveStateProto(request);
 
       return Mono.deferContextual(
           context -> grpcCalls.<Empty>createMono(it -> grpcCalls.intercept(context).saveState(req, it))
@@ -264,6 +301,30 @@ final class DaprStateClient {
     } catch (Exception ex) {
       return DaprException.wrapMono(ex);
     }
+  }
+
+  CompletableFuture<Void> saveBulkStateAsync(SaveStateRequest request) {
+    try {
+      DaprStateProtos.SaveStateRequest req = toSaveStateProto(request);
+
+      return grpcCalls.<Empty, Void>createFuture((stub, it) -> stub.saveState(req, it), it -> null);
+    } catch (Exception ex) {
+      return CompletableFuture.failedFuture(DaprException.propagate(ex));
+    }
+  }
+
+  private DaprStateProtos.SaveStateRequest toSaveStateProto(SaveStateRequest request) throws IOException {
+    final String stateStoreName = request.getStoreName();
+    final List<State<?>> states = request.getStates();
+    if ((stateStoreName == null) || (stateStoreName.trim().isEmpty())) {
+      throw new IllegalArgumentException("State store name cannot be null or empty.");
+    }
+    DaprStateProtos.SaveStateRequest.Builder builder = DaprStateProtos.SaveStateRequest.newBuilder();
+    builder.setStoreName(stateStoreName);
+    for (State<?> state : states) {
+      builder.addStates(buildStateRequest(state).build());
+    }
+    return builder.build();
   }
 
   private <T> CommonProtos.StateItem.Builder buildStateRequest(State<T> state) throws IOException {
@@ -299,44 +360,7 @@ final class DaprStateClient {
 
   Mono<Void> deleteState(DeleteStateRequest request) {
     try {
-      final String stateStoreName = request.getStateStoreName();
-      final String key = request.getKey();
-      final StateOptions options = request.getStateOptions();
-      final String etag = request.getEtag();
-      final Map<String, String> metadata = request.getMetadata();
-
-      if ((stateStoreName == null) || (stateStoreName.trim().isEmpty())) {
-        throw new IllegalArgumentException("State store name cannot be null or empty.");
-      }
-      if ((key == null) || (key.trim().isEmpty())) {
-        throw new IllegalArgumentException("Key cannot be null or empty.");
-      }
-
-      CommonProtos.StateOptions.Builder optionBuilder = null;
-      if (options != null) {
-        optionBuilder = CommonProtos.StateOptions.newBuilder();
-        if (options.getConcurrency() != null) {
-          optionBuilder.setConcurrency(getGrpcStateConcurrency(options));
-        }
-        if (options.getConsistency() != null) {
-          optionBuilder.setConsistency(getGrpcStateConsistency(options));
-        }
-      }
-      DaprStateProtos.DeleteStateRequest.Builder builder = DaprStateProtos.DeleteStateRequest.newBuilder()
-          .setStoreName(stateStoreName)
-          .setKey(key);
-      if (metadata != null) {
-        builder.putAllMetadata(metadata);
-      }
-      if (etag != null) {
-        builder.setEtag(CommonProtos.Etag.newBuilder().setValue(etag).build());
-      }
-
-      if (optionBuilder != null) {
-        builder.setOptions(optionBuilder.build());
-      }
-
-      DaprStateProtos.DeleteStateRequest req = builder.build();
+      DaprStateProtos.DeleteStateRequest req = toDeleteStateProto(request);
 
       return Mono.deferContextual(
           context -> grpcCalls.<Empty>createMono(it -> grpcCalls.intercept(context).deleteState(req, it))
@@ -344,6 +368,57 @@ final class DaprStateClient {
     } catch (Exception ex) {
       return DaprException.wrapMono(ex);
     }
+  }
+
+  CompletableFuture<Void> deleteStateAsync(DeleteStateRequest request) {
+    try {
+      DaprStateProtos.DeleteStateRequest req = toDeleteStateProto(request);
+
+      return grpcCalls.<Empty, Void>createFuture((stub, it) -> stub.deleteState(req, it), it -> null);
+    } catch (Exception ex) {
+      return CompletableFuture.failedFuture(DaprException.propagate(ex));
+    }
+  }
+
+  private DaprStateProtos.DeleteStateRequest toDeleteStateProto(DeleteStateRequest request) {
+    final String stateStoreName = request.getStateStoreName();
+    final String key = request.getKey();
+    final StateOptions options = request.getStateOptions();
+    final String etag = request.getEtag();
+    final Map<String, String> metadata = request.getMetadata();
+
+    if ((stateStoreName == null) || (stateStoreName.trim().isEmpty())) {
+      throw new IllegalArgumentException("State store name cannot be null or empty.");
+    }
+    if ((key == null) || (key.trim().isEmpty())) {
+      throw new IllegalArgumentException("Key cannot be null or empty.");
+    }
+
+    CommonProtos.StateOptions.Builder optionBuilder = null;
+    if (options != null) {
+      optionBuilder = CommonProtos.StateOptions.newBuilder();
+      if (options.getConcurrency() != null) {
+        optionBuilder.setConcurrency(getGrpcStateConcurrency(options));
+      }
+      if (options.getConsistency() != null) {
+        optionBuilder.setConsistency(getGrpcStateConsistency(options));
+      }
+    }
+    DaprStateProtos.DeleteStateRequest.Builder builder = DaprStateProtos.DeleteStateRequest.newBuilder()
+        .setStoreName(stateStoreName)
+        .setKey(key);
+    if (metadata != null) {
+      builder.putAllMetadata(metadata);
+    }
+    if (etag != null) {
+      builder.setEtag(CommonProtos.Etag.newBuilder().setValue(etag).build());
+    }
+
+    if (optionBuilder != null) {
+      builder.setOptions(optionBuilder.build());
+    }
+
+    return builder.build();
   }
 
   <T> Mono<QueryStateResponse<T>> queryState(QueryStateRequest request, TypeRef<T> type) {

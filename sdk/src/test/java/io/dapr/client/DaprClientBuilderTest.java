@@ -20,6 +20,9 @@ import io.dapr.serializer.DaprObjectSerializer;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.AfterEach;
 
+import java.util.concurrent.CompletionException;
+
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -59,6 +62,19 @@ public class DaprClientBuilderTest {
     DaprException thrown = assertThrows(DaprException.class, () -> { client.getMetadata().block(); });
     assertTrue(thrown.toString().contains("UNAVAILABLE"), thrown.toString());
 
+  }
+
+  @Test
+  public void buildAsyncClientWithOverrideSidecarIP() throws Exception {
+    DaprClientBuilder daprClientBuilder = new DaprClientBuilder();
+    daprClientBuilder.withPropertyOverride(Properties.SIDECAR_IP, "unknownhost");
+    try (DaprAsyncClient asyncClient = daprClientBuilder.buildAsyncClient()) {
+      assertNotNull(asyncClient);
+      CompletionException thrown = assertThrows(CompletionException.class,
+          () -> asyncClient.getSecret("store", "key").join());
+      DaprException cause = assertInstanceOf(DaprException.class, thrown.getCause());
+      assertTrue(cause.toString().contains("UNAVAILABLE"), cause.toString());
+    }
   }
 
   @Test
