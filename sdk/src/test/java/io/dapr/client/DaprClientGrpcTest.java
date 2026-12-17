@@ -1781,6 +1781,11 @@ public class DaprClientGrpcTest {
   }
 
   @Test
+  public void getSecretNullRequestThrowsSynchronously() {
+    assertThrows(NullPointerException.class, () -> client.getSecret((io.dapr.client.domain.GetSecretRequest) null));
+  }
+
+  @Test
   public void getSecretsEmptyResponse() {
     DaprSecretProtos.GetSecretResponse responseEnvelope = buildGetSecretResponse();
 
