@@ -1104,6 +1104,32 @@ public final class TaskOrchestrationExecutor {
       this.pendingActions.remove(taskId);
     }
 
+    private void handleEventSent(HistoryEvents.HistoryEvent e) {
+      int taskId = e.getEventId();
+
+      // The history shows that this orchestrator sent an event in a previous execution, so the
+      // matching send-event action must not be sent again.
+      OrchestratorActions.WorkflowAction sendAction = this.pendingActions.get(taskId);
+      if (sendAction == null || !sendAction.hasSendEvent()) {
+        // Tolerate pre-upgrade histories that lack a synthetic optional timer emitted
+        // by indefinite WaitForExternalEvent calls.
+        if (this.dropOptionalExternalEventTimerAt(taskId)) {
+          sendAction = this.pendingActions.get(taskId);
+        }
+      }
+      if (sendAction == null || !sendAction.hasSendEvent()) {
+        String message = String.format(
+            "Non-deterministic orchestrator detected: a history event sending an event with sequence ID %d "
+               + "and name '%s' was replayed but the current orchestrator implementation didn't actually "
+               + "send this event. Was a change made to the orchestrator code after this instance had "
+               + "already started running?",
+            taskId,
+            e.getEventSent().getName());
+        throw new NonDeterministicOrchestratorException(message);
+      }
+      this.pendingActions.remove(taskId);
+    }
+
     private void handleSubOrchestrationCompleted(HistoryEvents.HistoryEvent e) {
       HistoryEvents.ChildWorkflowInstanceCompletedEvent subOrchestrationInstanceCompletedEvent =
           e.getChildWorkflowInstanceCompleted();
@@ -1374,6 +1400,9 @@ public final class TaskOrchestrationExecutor {
             break;
           case CHILDWORKFLOWINSTANCEFAILED:
             this.handleSubOrchestrationFailed(e);
+            break;
+          case EVENTSENT:
+            this.handleEventSent(e);
             break;
           case EVENTRAISED:
             this.handleEventRaised(e);

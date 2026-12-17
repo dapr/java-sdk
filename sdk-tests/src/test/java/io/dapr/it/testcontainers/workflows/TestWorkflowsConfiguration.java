@@ -60,6 +60,8 @@ public class TestWorkflowsConfiguration {
       builder.registerWorkflow(TestWorkflow.class);
       builder.registerWorkflow(TestExecutionKeysWorkflow.class);
       builder.registerWorkflow(TestNamedActivitiesWorkflow.class);
+      builder.registerWorkflow(SendEventSenderWorkflow.class);
+      builder.registerWorkflow(SendEventReceiverWorkflow.class);
 
       builder.registerActivity(FirstActivity.class);
       builder.registerActivity(SecondActivity.class);
