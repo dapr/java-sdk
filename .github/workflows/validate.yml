@@ -38,7 +38,6 @@ jobs:
     # The dapr master leg tracks a moving target, so it must not block the release legs.
     continue-on-error: ${{ matrix.dapr_ref != '' }}
     env:
-      GOVER: "1.26"
       GOOS: linux
       GOARCH: amd64
       GOPROXY: https://proxy.golang.org
@@ -59,11 +58,6 @@ jobs:
         run: docker version
       - name: Set up Dapr CLI
         run: wget -q ${{ env.DAPR_INSTALL_URL }} -O - | /bin/bash -s ${{ env.DAPR_CLI_VER }}
-      - name: Set up Go ${{ env.GOVER }}
-        if: env.DAPR_REF != '' || env.DAPR_CLI_REF != ''
-        uses: actions/setup-go@v7
-        with:
-          go-version: ${{ env.GOVER }}
       - name: Checkout Dapr CLI repo to override dapr command.
         uses: actions/checkout@v7
         if: env.DAPR_CLI_REF != ''
@@ -78,6 +72,12 @@ jobs:
           repository: dapr/dapr
           ref: ${{ env.DAPR_REF }}
           path: dapr
+      - name: Set up Go
+        if: env.DAPR_REF != '' || env.DAPR_CLI_REF != ''
+        uses: actions/setup-go@v7
+        with:
+          # Match the exact Go version the checked-out repo requires, so a patch bump in its go.mod does not break the build.
+          go-version-file: ${{ env.DAPR_REF != '' && 'dapr/go.mod' || 'cli/go.mod' }}
       - name: Build and override dapr cli with referenced commit.
         if: env.DAPR_CLI_REF != ''
         run: |
