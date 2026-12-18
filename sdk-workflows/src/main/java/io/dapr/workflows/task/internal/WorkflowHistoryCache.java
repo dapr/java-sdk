@@ -21,7 +21,6 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.LongSupplier;
 
 /**
@@ -65,14 +64,17 @@ public final class WorkflowHistoryCache {
    * stale prefix can have the same length as the good one, poisoning the next delta
    * reconstruction. Deliberately NOT cleared by {@link #reset()}: it must survive reconnects to
    * fence exactly those still-running handlers. Mirrors the Go reference
-   * (durabletask-go client/worker_history.go).
+   * (durabletask-go client/worker_history.go). Guarded by {@link #lock}.
    */
-  private final Map<String, String> latestTokens = new ConcurrentHashMap<>();
+  private final Map<String, String> latestTokens = new HashMap<>();
   private final long ttlNanos;
   private final int maxInstances;
   private final long maxBytes;
   private final LongSupplier clockNanos;
   private long totalBytes;
+  // Moves on with each reset(), so a write by a runner of an earlier stream can be refused. Guarded
+  // by lock.
+  private long generation;
 
   /**
    * Constructs a cache with the default monotonic clock. Non-positive ttl/maxInstances use the
@@ -128,6 +130,66 @@ public final class WorkflowHistoryCache {
    * @param events     the committed history to cache for the instance
    */
   public void put(String instanceId, List<HistoryEvents.HistoryEvent> events) {
+    Entry entry = this.newEntry(events);
+    synchronized (this.lock) {
+      this.putLocked(instanceId, entry);
+    }
+  }
+
+  /**
+   * Caches an instance's committed history, as {@link #put} does, if the dispatch that read it is
+   * still current: it arrived on the stream the cache serves now (see {@link #generation()}) and
+   * no newer dispatch of the instance has arrived since. The check and the write are one step, so
+   * a reset or a newer dispatch cannot come between them.
+   *
+   * @param instanceId      the workflow instance ID
+   * @param completionToken the completion token of the dispatch that read the history
+   * @param generation      the {@link #generation()} when that dispatch arrived
+   * @param events          the committed history to cache for the instance
+   * @return whether the history was cached
+   */
+  public boolean putIfCurrent(
+      String instanceId, String completionToken, long generation, List<HistoryEvents.HistoryEvent> events) {
+    Entry entry = this.newEntry(events);
+    synchronized (this.lock) {
+      if (!this.isCurrentLocked(instanceId, completionToken, generation)) {
+        return false;
+      }
+      this.putLocked(instanceId, entry);
+      return true;
+    }
+  }
+
+  /**
+   * Drops an instance's cached history and its newest-dispatch marker, as for an instance that
+   * ended, if the dispatch that asks is still current (see {@link #putIfCurrent}).
+   *
+   * @param instanceId      the workflow instance ID
+   * @param completionToken the completion token of the dispatch that asks
+   * @param generation      the {@link #generation()} when that dispatch arrived
+   */
+  public void forgetIfCurrent(String instanceId, String completionToken, long generation) {
+    synchronized (this.lock) {
+      if (this.isCurrentLocked(instanceId, completionToken, generation)) {
+        this.removeLocked(instanceId);
+        this.latestTokens.remove(instanceId);
+      }
+    }
+  }
+
+  /**
+   * Which stream the cache serves: the count of {@link #reset()} calls so far. A runner reads it
+   * when its dispatch arrives and hands it back with its writes.
+   *
+   * @return the current generation
+   */
+  public long generation() {
+    synchronized (this.lock) {
+      return this.generation;
+    }
+  }
+
+  private Entry newEntry(List<HistoryEvents.HistoryEvent> events) {
     // Snapshot so a later mutation by the caller is not observed, and wrap once here rather than on
     // every get(), which is the hot path.
     List<HistoryEvents.HistoryEvent> snapshot = Collections.unmodifiableList(new ArrayList<>(events));
@@ -141,16 +203,23 @@ public final class WorkflowHistoryCache {
         bytes += event.getSerializedSize();
       }
     }
+    return new Entry(snapshot, bytes, 0);
+  }
 
-    synchronized (this.lock) {
-      Entry existing = this.entries.get(instanceId);
-      if (existing != null) {
-        this.totalBytes -= existing.bytes;
-      }
-      this.entries.put(instanceId, new Entry(snapshot, bytes, this.clockNanos.getAsLong()));
-      this.totalBytes += bytes;
-      this.evictToFit(instanceId);
+  private void putLocked(String instanceId, Entry entry) {
+    Entry existing = this.entries.get(instanceId);
+    if (existing != null) {
+      this.totalBytes -= existing.bytes;
     }
+    entry.lastAccess = this.clockNanos.getAsLong();
+    this.entries.put(instanceId, entry);
+    this.totalBytes += entry.bytes;
+    this.evictToFit(instanceId);
+  }
+
+  private boolean isCurrentLocked(String instanceId, String completionToken, long generation) {
+    String latest = this.latestTokens.get(instanceId);
+    return generation == this.generation && (latest == null || latest.equals(completionToken));
   }
 
   /**
@@ -171,7 +240,9 @@ public final class WorkflowHistoryCache {
    * @param completionToken the dispatch's completion token
    */
   public void noteDispatch(String instanceId, String completionToken) {
-    this.latestTokens.put(instanceId, completionToken);
+    synchronized (this.lock) {
+      this.latestTokens.put(instanceId, completionToken);
+    }
   }
 
   /**
@@ -184,8 +255,10 @@ public final class WorkflowHistoryCache {
    * @return whether the dispatch carrying this token is still the newest one
    */
   public boolean isLatestDispatch(String instanceId, String completionToken) {
-    String latest = this.latestTokens.get(instanceId);
-    return latest == null || latest.equals(completionToken);
+    synchronized (this.lock) {
+      String latest = this.latestTokens.get(instanceId);
+      return latest == null || latest.equals(completionToken);
+    }
   }
 
   /**
@@ -194,7 +267,9 @@ public final class WorkflowHistoryCache {
    * @param instanceId the workflow instance ID
    */
   public void forgetDispatch(String instanceId) {
-    this.latestTokens.remove(instanceId);
+    synchronized (this.lock) {
+      this.latestTokens.remove(instanceId);
+    }
   }
 
   /**
@@ -206,6 +281,7 @@ public final class WorkflowHistoryCache {
     synchronized (this.lock) {
       this.entries.clear();
       this.totalBytes = 0;
+      this.generation++;
     }
   }
 
