@@ -17,10 +17,12 @@ import io.dapr.durabletask.implementation.protobuf.Orchestration;
 import io.dapr.durabletask.implementation.protobuf.OrchestratorService;
 import io.dapr.durabletask.implementation.protobuf.TaskHubSidecarServiceGrpc;
 import io.dapr.workflows.task.TaskActivityFactory;
+import io.dapr.workflows.task.internal.ReconnectBackoff;
 import io.dapr.workflows.task.internal.TaskActivityExecutor;
 import io.dapr.workflows.task.internal.TaskOrchestrationExecutor;
 import io.dapr.workflows.task.internal.WorkflowHistoryCache;
 import io.dapr.workflows.task.internal.runner.ActivityRunner;
+import io.dapr.workflows.task.internal.runner.DurableRunner;
 import io.dapr.workflows.task.internal.runner.OrchestratorRunner;
 import io.dapr.workflows.task.orchestration.TaskOrchestrationFactories;
 import io.dapr.workflows.task.serialization.DataConverter;
@@ -40,10 +42,15 @@ import java.time.Duration;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
@@ -159,10 +166,12 @@ public final class DurableTaskGrpcWorker implements AutoCloseable {
    *
    */
   public void close() {
+    // Set before the interrupt ends the stream: the stream loop must see a normal shutdown, which
+    // lets in-flight work finish, and not a lost stream, which cancels it.
+    this.isNormalShutdown = true;
     if (this.workerThread != null) {
       this.workerThread.interrupt();
     }
-    this.isNormalShutdown = true;
     this.shutDownHistoryJanitor();
     this.shutDownWorkerPool();
     this.closeSideCarChannel();
@@ -201,7 +210,18 @@ public final class DurableTaskGrpcWorker implements AutoCloseable {
 
     this.startHistoryJanitor();
 
+    ReconnectBackoff dropBackoff = new ReconnectBackoff(DurableRunner.REPORT_RETRY_BUDGET_MILLIS);
+
     while (!this.isNormalShutdown && !Thread.currentThread().isInterrupted()) {
+      // Set when this worker dropped the stream itself, because a work item could not be finished.
+      AtomicBoolean droppedByWorker = new AtomicBoolean();
+      // The work items of this stream that are still running, and whether the stream has closed
+      // under them. The sidecar runs a closed stream's work again, so what still runs here is
+      // cancelled: left alone, the same activity would run twice at once.
+      Set<Runnable> streamWork = ConcurrentHashMap.newKeySet();
+      AtomicBoolean streamClosed = new AtomicBoolean();
+      boolean failed = false;
+      dropBackoff.streamOpened();
       try {
         // Each iteration establishes a fresh work-item stream. Start it cold: the sidecar drops
         // the previous stream's warm set, so any histories cached from it are no longer in sync.
@@ -220,8 +240,9 @@ public final class DurableTaskGrpcWorker implements AutoCloseable {
         OrchestratorService.GetWorkItemsRequest getWorkItemsRequest = requestBuilder.build();
 
         // Scope this stream to a cancellable gRPC context so a work item whose committed history
-        // cannot be resolved can drop the stream it arrived on. The sidecar then cancels and
-        // redelivers that stream's pending items straight away rather than waiting out the lease.
+        // cannot be resolved, or whose result cannot be reported, can drop the stream it arrived
+        // on. The sidecar then cancels and redelivers that stream's pending items straight away
+        // rather than waiting out the lease.
         io.grpc.Context.CancellableContext streamContext = io.grpc.Context.current().withCancellation();
         try {
           Iterator<OrchestratorService.WorkItem> workItemStream;
@@ -235,9 +256,12 @@ public final class DurableTaskGrpcWorker implements AutoCloseable {
 
           // Bound to this stream, so a late failure from a superseded connection is a no-op
           // instead of killing whichever stream happens to be current.
-          Runnable teardownStream = () -> streamContext.cancel(Status.CANCELLED
-              .withDescription("worker could not resolve a workflow history")
-              .asRuntimeException());
+          Runnable teardownStream = () -> {
+            droppedByWorker.set(true);
+            streamContext.cancel(Status.CANCELLED
+                .withDescription("worker dropped the work-item stream so the sidecar redelivers its work")
+                .asRuntimeException());
+          };
 
           while (workItemStream.hasNext()) {
             if (this.isNormalShutdown || Thread.currentThread().isInterrupted()) {
@@ -257,7 +281,8 @@ public final class DurableTaskGrpcWorker implements AutoCloseable {
               }
               this.submitTracked(
                   new OrchestratorRunner(workItem, taskOrchestrationExecutor, sidecarClient, tracer,
-                      historyCache, teardownStream));
+                      historyCache, teardownStream, () -> this.isNormalShutdown, streamClosed::get),
+                  streamWork);
             } else if (requestType == OrchestratorService.WorkItem.RequestCase.ACTIVITYREQUEST) {
               OrchestratorService.ActivityRequest activityRequest = workItem.getActivityRequest();
 
@@ -267,7 +292,8 @@ public final class DurableTaskGrpcWorker implements AutoCloseable {
                       activityRequest.getWorkflowInstance().getInstanceId(),
                       Context.current()));
 
-              this.submitTracked(new ActivityRunner(workItem, taskActivityExecutor, sidecarClient, tracer));
+              this.submitTracked(new ActivityRunner(workItem, taskActivityExecutor, sidecarClient, tracer,
+                  teardownStream, () -> this.isNormalShutdown, streamClosed::get), streamWork);
 
             } else if (requestType == OrchestratorService.WorkItem.RequestCase.HEALTHPING) {
               continue;
@@ -283,7 +309,11 @@ public final class DurableTaskGrpcWorker implements AutoCloseable {
           streamContext.close();
         }
       } catch (StatusRuntimeException e) {
-        if (e.getStatus().getCode() == Status.Code.UNAVAILABLE) {
+        failed = true;
+        if (droppedByWorker.get()) {
+          logger.log(Level.FINE, "Durable Task worker dropped its work-item stream to {0}.",
+              this.getSidecarAddress());
+        } else if (e.getStatus().getCode() == Status.Code.UNAVAILABLE) {
           logger.log(Level.INFO, "The sidecar at address {0} is unavailable. Will continue retrying.",
               this.getSidecarAddress());
         } else if (e.getStatus().getCode() == Status.Code.CANCELLED) {
@@ -292,28 +322,66 @@ public final class DurableTaskGrpcWorker implements AutoCloseable {
           logger.log(Level.WARNING,
               String.format("Unexpected failure connecting to %s", this.getSidecarAddress()), e);
         }
-
-        if (this.isNormalShutdown) {
+      } catch (Exception e) {
+        // Anything else, such as a supplied executor that rejects a work item. The stream is
+        // closed by now, so the sidecar runs its work again. Only a shutdown ends this loop: a
+        // worker whose thread has ended serves no workflow again. An executor its owner shut
+        // down is one: it will never take a task again.
+        if (this.workerPool.isShutdown()) {
+          logger.log(Level.SEVERE,
+              "The executor of the Durable Task worker has been shut down; the worker stops taking work items.", e);
           break;
         }
+        failed = true;
+        droppedByWorker.set(true);
+        logger.log(Level.SEVERE,
+            String.format("Unexpected failure handling work items from %s; "
+                + "closed the work-item stream so the sidecar runs its work again.",
+                this.getSidecarAddress()), e);
+      }
 
-        // Retry after 5 seconds
-        try {
-          Thread.sleep(5000);
-        } catch (InterruptedException ex) {
-          Thread.currentThread().interrupt();
-          break;
-        }
+      // Read before the work is cancelled: from here on the stream is closed, whoever closed it.
+      final boolean dropped = droppedByWorker.get();
+      dropBackoff.streamEnded(dropped);
+      if (this.isNormalShutdown || Thread.currentThread().isInterrupted()) {
+        // The worker is being stopped, by close() or by an interrupt of this thread. The work in
+        // flight is left to finish and report; close() waits for it.
+        break;
+      }
+      streamClosed.set(true);
+      for (Runnable cancelWork : streamWork) {
+        cancelWork.run();
+      }
+      if (!failed && !dropped) {
+        continue;
+      }
 
-        // After repeated connection failures, gRPC's default exponential backoff
-        // (1s → up to 120s) can outrun this 5s retry loop: the channel is mid-backoff
-        // when the next getWorkItems call fires, so it fast-fails with UNAVAILABLE
-        // instead of attempting reconnection. Short-circuit the backoff timer so the
-        // retry interval is bounded by this loop, not by the channel's internal state.
-        Channel ch = this.sidecarClient.getChannel();
-        if (ch instanceof ManagedChannel) {
-          ((ManagedChannel) ch).resetConnectBackoff();
-        }
+      // A stream this worker dropped is reopened after a growing delay: if the result that could
+      // not be reported fails the same way every time, a fixed delay would rerun the work in a
+      // hot loop. Any other failure keeps the fixed 5 seconds.
+      long delayMillis = 5000;
+      if (dropped) {
+        delayMillis = dropBackoff.nextDelayMillis();
+        logger.log(Level.WARNING,
+            String.format("Closed the work-item stream to %s because its work could not be finished "
+                + "(%d in a row); reconnecting in %d ms.",
+                this.getSidecarAddress(), dropBackoff.consecutiveDrops(), delayMillis));
+      }
+      try {
+        Thread.sleep(delayMillis);
+      } catch (InterruptedException ex) {
+        Thread.currentThread().interrupt();
+        break;
+      }
+
+      // After repeated connection failures, gRPC's default exponential backoff
+      // (1s → up to 120s) can outrun this retry loop: the channel is mid-backoff
+      // when the next getWorkItems call fires, so it fast-fails with UNAVAILABLE
+      // instead of attempting reconnection. Short-circuit the backoff timer so the
+      // retry interval is bounded by this loop, not by the channel's internal state.
+      Channel ch = this.sidecarClient.getChannel();
+      if (ch instanceof ManagedChannel) {
+        ((ManagedChannel) ch).resetConnectBackoff();
       }
     }
   }
@@ -360,7 +428,11 @@ public final class DurableTaskGrpcWorker implements AutoCloseable {
     }
   }
 
-  private void submitTracked(Runnable runner) {
+  /**
+   * Runs a work item on the worker pool, counted as in flight until it ends, and adds to
+   * {@code streamWork} a way to cancel it for as long as it has not ended.
+   */
+  private void submitTracked(Runnable runner, Set<Runnable> streamWork) {
     synchronized (this.inFlightLock) {
       // close() sets isNormalShutdown before it drains, so a work item that arrives after the
       // drain started is dropped here instead of running against a channel about to close. It
@@ -372,13 +444,38 @@ public final class DurableTaskGrpcWorker implements AutoCloseable {
       this.inFlight++;
     }
     try {
-      this.workerPool.submit(() -> {
+      // Whoever claims the work item first, its run or its cancellation, gives back its place in
+      // the in-flight count. A work item cancelled before it starts never runs, so its run cannot.
+      AtomicBoolean claimed = new AtomicBoolean();
+      AtomicBoolean finished = new AtomicBoolean();
+      AtomicReference<Runnable> cancelRef = new AtomicReference<>();
+      Future<?> work = this.workerPool.submit(() -> {
+        if (!claimed.compareAndSet(false, true)) {
+          return;
+        }
         try {
           runner.run();
         } finally {
           this.finishTracked();
+          finished.set(true);
+          Runnable cancel = cancelRef.get();
+          if (cancel != null) {
+            streamWork.remove(cancel);
+          }
         }
       });
+      Runnable cancel = () -> {
+        if (claimed.compareAndSet(false, true)) {
+          this.finishTracked();
+        }
+        work.cancel(true);
+      };
+      cancelRef.set(cancel);
+      streamWork.add(cancel);
+      // The work may have ended before its entry was added, and so not have removed it.
+      if (finished.get() || work.isDone()) {
+        streamWork.remove(cancel);
+      }
     } catch (RuntimeException e) {
       this.finishTracked();
       throw e;
