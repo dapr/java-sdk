@@ -22,6 +22,11 @@ import reactor.core.publisher.Mono;
 import reactor.util.retry.Retry;
 
 import java.time.Duration;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
 
 /**
  * Retry policy for SDK communication to Dapr API.
@@ -32,6 +37,8 @@ public final class RetryPolicy {
 
   private static final int MAX_BACKOFF_SECONDS = 5;
 
+  private final int maxRetries;
+
   private final Retry retrySpec;
 
   public RetryPolicy() {
@@ -39,7 +46,8 @@ public final class RetryPolicy {
   }
 
   public RetryPolicy(Integer maxRetries) {
-    this.retrySpec = buildRetrySpec(maxRetries != null ? maxRetries : Properties.MAX_RETRIES.get());
+    this.maxRetries = maxRetries != null ? maxRetries : Properties.MAX_RETRIES.get();
+    this.retrySpec = buildRetrySpec(this.maxRetries);
   }
 
   /**
@@ -70,6 +78,75 @@ public final class RetryPolicy {
 
     return response.retryWhen(retrySpec)
         .onErrorMap(throwable -> findDaprException(throwable));
+  }
+
+  /**
+   * Applies the retry policy to an action that returns a future.
+   *
+   * <p>Retries the same errors as the Reactor variants, with the same backoff: none when retries are
+   * unlimited, otherwise exponential from 500 ms up to 5 s with jitter.
+   *
+   * <p>Completing or cancelling the returned future stops any pending retry.
+   *
+   * @param action Starts one attempt of the action.
+   * @param <T> Type expected for the action's response
+   * @return future that completes with the first successful attempt or with the last error
+   */
+  public <T> CompletableFuture<T> apply(Supplier<CompletableFuture<T>> action) {
+    CompletableFuture<T> result = new CompletableFuture<>();
+    attempt(action, 0, result);
+    return result;
+  }
+
+  private <T> void attempt(Supplier<CompletableFuture<T>> action, int retry, CompletableFuture<T> result) {
+    if (result.isDone()) {
+      return;
+    }
+
+    CompletableFuture<T> future;
+    try {
+      future = action.get();
+    } catch (Throwable e) {
+      result.completeExceptionally(e);
+      return;
+    }
+
+    future.whenComplete((value, error) -> {
+      if (error == null) {
+        result.complete(value);
+        return;
+      }
+
+      Throwable cause = (error instanceof CompletionException) && (error.getCause() != null)
+          ? error.getCause() : error;
+      boolean retriesLeft = (maxRetries < 0) || (retry < maxRetries);
+      if (!retriesLeft || !isRetryableGrpcError(cause)) {
+        result.completeExceptionally(cause);
+        return;
+      }
+
+      CompletableFuture.delayedExecutor(backoffMillis(retry), TimeUnit.MILLISECONDS)
+          .execute(() -> attempt(action, retry + 1, result));
+    });
+  }
+
+  /**
+   * Same delay as Reactor's {@code Retry.backoff(...).maxBackoff(...)} with its default jitter of 0.5,
+   * and no delay for {@code Retry.indefinitely()}.
+   */
+  private long backoffMillis(int retry) {
+    if (maxRetries < 0) {
+      return 0;
+    }
+
+    long minBackoff = MIN_BACKOFF_MILLIS;
+    long maxBackoff = Duration.ofSeconds(MAX_BACKOFF_SECONDS).toMillis();
+    long nextBackoff = retry >= 30 ? maxBackoff : Math.min(minBackoff << retry, maxBackoff);
+    long jitterOffset = nextBackoff / 2;
+    long lowBound = Math.max(minBackoff - nextBackoff, -jitterOffset);
+    long highBound = Math.min(maxBackoff - nextBackoff, jitterOffset);
+    long jitter = highBound == lowBound ? 0 : ThreadLocalRandom.current().nextLong(lowBound, highBound + 1);
+    return nextBackoff + jitter;
   }
 
   private static Retry buildRetrySpec(int maxRetries) {
