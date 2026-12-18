@@ -42,11 +42,18 @@ jobs:
           [[ "$v" =~ ^[0-9][0-9A-Za-z.-]*$ ]] || { echo "::error::unexpected $1 value: '$v'" >&2; exit 1; }
           echo "$v"
         }
+        # Plain assignments, so a failed check in prop stops the step under bash -e.
         jackson2=$(prop jackson-2-bom.version)
         jackson3=$(prop jackson-bom.version)
         netty=$(prop netty.version)
         otel=$(prop opentelemetry.version)
-        echo "args=-Djackson.version=$jackson2 -Djackson3.version=$jackson3 -Dnetty.version=$netty -Dopentelemetry.version=$otel" | tee -a "$GITHUB_OUTPUT"
+        # Read by the spring-boot-managed-versions profile in pom.xml.
+        {
+          echo "SPRING_BOOT_MANAGED_JACKSON_VERSION=$jackson2"
+          echo "SPRING_BOOT_MANAGED_JACKSON3_VERSION=$jackson3"
+          echo "SPRING_BOOT_MANAGED_NETTY_VERSION=$netty"
+          echo "SPRING_BOOT_MANAGED_OPENTELEMETRY_VERSION=$otel"
+        } | tee -a "$GITHUB_ENV"
     - name: Integration tests using Spring Boot ${{ matrix.spring-boot-version }}
       id: integration_tests
       uses: nick-fields/retry@v4
@@ -55,7 +62,7 @@ jobs:
         timeout_minutes: 25
         retry_wait_seconds: 15
         # Build only the test modules, so the SDK comes from the artifacts installed above with the baseline versions.
-        command: PRODUCT_SPRING_BOOT_VERSION=${{ matrix.spring-boot-version }} ./mvnw -B -Pintegration-tests -pl sdk-tests,spring-boot-examples,spring-boot-sdk-tests -amd ${{ steps.managed.outputs.args }} clean dependency:copy-dependencies verify
+        command: PRODUCT_SPRING_BOOT_VERSION=${{ matrix.spring-boot-version }} ./mvnw -B -Pintegration-tests -pl sdk-tests,spring-boot-examples,spring-boot-sdk-tests -amd clean dependency:copy-dependencies verify
     - name: Upload test reports on failure
       if: ${{ failure() && steps.integration_tests.conclusion == 'failure' }}
       uses: actions/upload-artifact@v7

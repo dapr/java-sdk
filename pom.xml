@@ -781,6 +781,25 @@
   </modules>
 
   <profiles>
+    <!--
+      Used by .github/workflows/spring-boot-compat.yml to run the tests with the versions a Spring Boot
+      release manages. Set through environment variables, not -D: a -D property also overrides the
+      same-named property inside third-party POMs, which breaks the resolution of build plugins.
+    -->
+    <profile>
+      <id>spring-boot-managed-versions</id>
+      <activation>
+        <property>
+          <name>env.SPRING_BOOT_MANAGED_JACKSON_VERSION</name>
+        </property>
+      </activation>
+      <properties>
+        <jackson.version>${env.SPRING_BOOT_MANAGED_JACKSON_VERSION}</jackson.version>
+        <jackson3.version>${env.SPRING_BOOT_MANAGED_JACKSON3_VERSION}</jackson3.version>
+        <netty.version>${env.SPRING_BOOT_MANAGED_NETTY_VERSION}</netty.version>
+        <opentelemetry.version>${env.SPRING_BOOT_MANAGED_OPENTELEMETRY_VERSION}</opentelemetry.version>
+      </properties>
+    </profile>
     <profile>
       <id>integration-tests</id>
       <modules>
