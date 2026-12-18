@@ -181,7 +181,7 @@ public class DurationUtils {
 
     try {
       return Duration.parse(durationPart);
-    } catch (DateTimeParseException | ArithmeticException e) {
+    } catch (DateTimeParseException e) {
       throw new IllegalArgumentException("unsupported ISO 8601 duration: " + valueString, e);
     }
   }

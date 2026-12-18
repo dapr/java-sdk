@@ -20,6 +20,7 @@ import java.time.Duration;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertThrowsExactly;
 
 public class DurationUtilsTest {
 
@@ -77,6 +78,7 @@ public class DurationUtilsTest {
     String s = "0h0m0s0ms";
     String partial = "0";
     Duration d1 = DurationUtils.convertDurationFromDaprFormat(partial);
+    assertEquals(Duration.ZERO, d1);
 
     String t = DurationUtils.convertDurationToDaprFormat(d1);
     assertEquals(s, t);
@@ -210,6 +212,7 @@ public class DurationUtilsTest {
   public void convertDurationFromIso8601Format() {
     assertEquals(Duration.ofSeconds(10), DurationUtils.convertDurationFromDaprFormat("PT10S"));
     assertEquals(Duration.ofSeconds(10), DurationUtils.convertDurationFromDaprFormat("R5/PT10S"));
+    assertEquals(Duration.ofSeconds(1), DurationUtils.convertDurationFromDaprFormat("R/PT1S"));
     assertEquals(Duration.ofDays(1).plusHours(2), DurationUtils.convertDurationFromDaprFormat("P1DT2H"));
     assertEquals(Duration.ZERO, DurationUtils.convertDurationFromDaprFormat("R5/"));
     assertEquals(Duration.ZERO, DurationUtils.convertDurationFromDaprFormat("R5"));
@@ -258,6 +261,8 @@ public class DurationUtilsTest {
         () -> DurationUtils.convertDurationFromDaprFormat("h"));
     assertThrows(IllegalArgumentException.class,
         () -> DurationUtils.convertDurationFromDaprFormat("1h2"));
+    assertThrows(IllegalArgumentException.class,
+        () -> DurationUtils.convertDurationFromDaprFormat("1h-"));
     assertThrows(IllegalArgumentException.class,
         () -> DurationUtils.convertDurationFromDaprFormat("1h2h"));
     assertThrows(IllegalArgumentException.class,
@@ -309,15 +314,19 @@ public class DurationUtilsTest {
     assertEquals(Duration.ofMinutes(-30), DurationUtils.convertDurationFromDaprFormat("-1h30m"));
     assertEquals(Duration.ofMinutes(30), DurationUtils.convertDurationFromDaprFormat("1h-30m"));
     assertEquals(Duration.ofMinutes(-90), DurationUtils.convertDurationFromDaprFormat("-1h-30m"));
+    assertEquals(Duration.ofSeconds(59).plusMillis(999),
+        DurationUtils.convertDurationFromDaprFormat("1m-1ms"));
   }
 
   @Test
   public void rejectsOutOfRangeValues() {
-    assertThrows(IllegalArgumentException.class,
+    // NumberFormatException is an IllegalArgumentException, so assert the exact type to check that the
+    // parser wraps it instead of letting it through.
+    assertThrowsExactly(IllegalArgumentException.class,
         () -> DurationUtils.convertDurationFromDaprFormat("2147483648h"));
-    assertThrows(IllegalArgumentException.class,
+    assertThrowsExactly(IllegalArgumentException.class,
         () -> DurationUtils.convertDurationFromDaprFormat("99999999999999999999s"));
-    assertThrows(IllegalArgumentException.class,
+    assertThrowsExactly(IllegalArgumentException.class,
         () -> DurationUtils.convertDurationFromDaprFormat("PT9223372036854775807H"));
   }
 }
