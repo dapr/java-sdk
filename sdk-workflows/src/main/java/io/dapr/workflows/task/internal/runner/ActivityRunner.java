@@ -41,6 +41,8 @@ public class ActivityRunner extends DurableRunner {
 
   private final OrchestratorService.ActivityRequest activityRequest;
   private final TaskActivityExecutor taskActivityExecutor;
+  // The sidecar took the activity's result or failure.
+  private volatile boolean resultDelivered;
 
   /**
    * Constructor.
@@ -144,12 +146,13 @@ public class ActivityRunner extends DurableRunner {
 
   /**
    * An activity whose stream closed, or whose worker is closing, is stopped on purpose and run
-   * again by the sidecar: that is no failure to warn about.
+   * again by the sidecar: that is no failure to warn about. One whose failure reached the sidecar
+   * failed for real, even while the worker closes.
    *
    * @return whether the activity was stopped with its stream or worker
    */
   private boolean logIfCancelled() {
-    if (!isStreamClosed() && !isShuttingDown()) {
+    if (this.resultDelivered || (!isStreamClosed() && !isShuttingDown())) {
       return false;
     }
     logger.log(Level.FINE, "Activity ''{0}'' of instance ''{1}'' was stopped with its work-item stream.",
@@ -205,6 +208,7 @@ public class ActivityRunner extends DurableRunner {
     if (reportFailure != null) {
       throw reportFailure;
     }
+    this.resultDelivered = true;
 
     if (failureException != null) {
       throw failureException;

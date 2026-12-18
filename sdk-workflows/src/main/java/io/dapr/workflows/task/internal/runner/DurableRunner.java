@@ -47,8 +47,9 @@ public abstract class DurableRunner implements Runnable {
 
   /**
    * How long a report is retried, from the start of its first attempt, before the stream is
-   * dropped. It spans the outages a retry is for: a sidecar restarting, a load balancer failing
-   * over. Dropping the stream reruns every work item on it, side effects included.
+   * dropped. A failure sent in place of a rejected result has only what the result left. It spans
+   * the outages a retry is for: a sidecar restarting, a load balancer failing over. Dropping the
+   * stream reruns every work item on it, side effects included.
    */
   public static final long REPORT_RETRY_BUDGET_MILLIS = 60_000;
 
@@ -235,8 +236,9 @@ public abstract class DurableRunner implements Runnable {
     boolean wasInterrupted = Thread.interrupted();
     try {
       // The interrupt just set aside may be the worker cancelling this work: it marks the stream
-      // closed before it interrupts, so look again. An interrupt while the worker closes is the
-      // worker forcing its work to stop: what the work reports then is the worker's doing.
+      // closed before it interrupts, so look again. close() does the same before it forces its
+      // work to stop, which covers work that swallowed the interrupt. An interrupt seen while the
+      // worker closes is taken as the worker's doing too.
       if (isStreamClosed() || (wasInterrupted && isShuttingDown())) {
         logger.log(Level.INFO,
             "The work-item stream closed before the {0} was sent; the sidecar runs the work again.", what);
@@ -256,7 +258,10 @@ public abstract class DurableRunner implements Runnable {
       Consumer<TaskHubSidecarServiceGrpc.TaskHubSidecarServiceBlockingStub> send,
       BiConsumer<TaskHubSidecarServiceGrpc.TaskHubSidecarServiceBlockingStub, Orchestration.TaskFailureDetails>
           sendFailure) {
-    RuntimeException failure = deliver(what, send);
+    // The result and the failure sent in its place share one budget, so a report holds the
+    // stream for no longer than that, whatever the sidecar answers.
+    long startedAt = this.nanoTime.getAsLong();
+    RuntimeException failure = deliver(what, send, startedAt);
     if (!isRejectedResult(failure) || isStreamClosed()) {
       return failure;
     }
@@ -271,7 +276,7 @@ public abstract class DurableRunner implements Runnable {
                 what, status.getCode(), status.getDescription()))
         .build();
     RuntimeException failureOfFailure =
-        deliver("failure of the " + what, client -> sendFailure.accept(client, details));
+        deliver("failure of the " + what, client -> sendFailure.accept(client, details), startedAt);
     if (isRejectedResult(failureOfFailure)) {
       // Not even the failure is accepted. Nothing more can be reported, so let the sidecar run
       // the work again; the reconnect delay grows while this repeats.
@@ -330,18 +335,27 @@ public abstract class DurableRunner implements Runnable {
    * Makes one call to the sidecar, with retries. A report that may be sent again (see
    * {@link #canRetryReport}) is retried after a wait that starts at {@link #retryBaseMillis} and
    * doubles up to {@link #retryMaxDelayMillis}, each wait 25% shorter or longer at random, for as
-   * long as {@link #retryBudgetMillis} allows from the start of the first attempt. Each attempt's
-   * deadline is cut to the time left, and no attempt starts with less than half a second left.
-   * When the budget is spent the stream is dropped. Retries stop when the worker starts closing
-   * or the stream closes: the sidecar then runs the work again anyway.
+   * long as {@link #retryBudgetMillis} allows from {@code startedAt}. Each attempt's deadline is
+   * cut to the time left, and no attempt starts with less than half a second left. When the
+   * budget is spent the stream is dropped. Retries stop when the worker starts closing or the
+   * stream closes: the sidecar then runs the work again anyway.
    *
+   * @param startedAt when the report's first attempt started, by {@link #nanoTime}
    * @return null when the call went through, otherwise the error that stopped it
    */
   @Nullable
   private RuntimeException deliver(
-      String what, Consumer<TaskHubSidecarServiceGrpc.TaskHubSidecarServiceBlockingStub> send) {
+      String what, Consumer<TaskHubSidecarServiceGrpc.TaskHubSidecarServiceBlockingStub> send, long startedAt) {
     boolean canRetry = canRetryReport();
-    long startedAt = this.nanoTime.getAsLong();
+    if (canRetry && millisLeft(startedAt) < MIN_ATTEMPT_MILLIS) {
+      // The rejected result took the time.
+      logger.log(Level.SEVERE, String.format(
+          "No time is left to deliver the %s to the sidecar at %s; "
+              + "dropping the work-item stream so the sidecar runs the work again.",
+          what, this.getSidecarAddress()));
+      this.teardownStream();
+      return Status.DEADLINE_EXCEEDED.withDescription("no time left to deliver the " + what).asRuntimeException();
+    }
     long delayMillis = this.retryBaseMillis;
     for (int attempt = 1; ; attempt++) {
       long timeoutMillis = canRetry
@@ -416,7 +430,7 @@ public abstract class DurableRunner implements Runnable {
    *
    * @return false when the wait was interrupted
    */
-  private boolean waitBeforeRetry(long millis) {
+  boolean waitBeforeRetry(long millis) {
     long endsAt = this.nanoTime.getAsLong() + TimeUnit.MILLISECONDS.toNanos(millis);
     try {
       while (!isShuttingDown() && !isStreamClosed()) {

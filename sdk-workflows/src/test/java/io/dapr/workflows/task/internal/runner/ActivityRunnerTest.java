@@ -452,6 +452,48 @@ public class ActivityRunnerTest {
   }
 
   @Test
+  public void shouldGiveTheFailureOfARejectedResultOnlyWhatTheResultLeftOfTheBudget() throws Throwable {
+    // The result fails for 17.5 seconds before the sidecar rejects it, and the failure sent in its
+    // place fails from then on. The report holds the stream for one budget in all, not two.
+    activityReturns("\"the output\"");
+    List<Long> attemptsAtMillis = new ArrayList<>();
+    AtomicInteger calls = new AtomicInteger();
+    when(sidecarClient.completeActivityTask(any())).thenAnswer(invocation -> {
+      attemptsAtMillis.add(clock.millis());
+      throw new StatusRuntimeException(calls.incrementAndGet() == 7
+          ? Status.INVALID_ARGUMENT.withDescription("bad result")
+          : Status.UNAVAILABLE);
+    });
+    AtomicInteger teardowns = new AtomicInteger();
+
+    runner(teardowns, false, false).run();
+
+    // The result's attempts end with the rejection at 17.5 seconds, and the failure is sent at
+    // once. Its waits start again at half a second, and stop once a wait would pass 60 seconds.
+    assertEquals(List.of(0L, 500L, 1500L, 3500L, 7500L, 12500L, 17500L,
+        17500L, 18000L, 19000L, 21000L, 25000L, 30000L, 35000L, 40000L, 45000L, 50000L, 55000L), attemptsAtMillis);
+    assertEquals(1, teardowns.get());
+  }
+
+  @Test
+  public void shouldDropTheStreamWhenARejectedResultLeftNoTimeToReportItsFailure() throws Throwable {
+    activityReturns("\"the output\"");
+    // The only attempt hangs for 9.7 of the 10 seconds, then the result is rejected.
+    when(sidecarClient.completeActivityTask(any())).thenAnswer(invocation -> {
+      clock.advanceMillis(9_700);
+      throw new StatusRuntimeException(Status.INVALID_ARGUMENT.withDescription("bad result"));
+    });
+    AtomicInteger teardowns = new AtomicInteger();
+    ActivityRunner runner = runner(teardowns, false, false);
+    runner.retryBudgetMillis = 10_000;
+
+    runner.run();
+
+    verify(sidecarClient).completeActivityTask(any());
+    assertEquals(1, teardowns.get(), "the sidecar runs the activity again, and its result is rejected sooner");
+  }
+
+  @Test
   public void shouldRetryWithGrowingWaitsForTheWholeBudgetThenDropTheStream() throws Throwable {
     activityReturns("\"the output\"");
     List<Long> attemptsAtMillis = new ArrayList<>();
@@ -709,6 +751,19 @@ public class ActivityRunnerTest {
 
     verify(sidecarClient).completeActivityTask(any());
     assertTrue(warnings.isEmpty(), "a report dropped while the worker closes is expected: " + warnings.size());
+  }
+
+  @Test
+  public void shouldWarnOfAnActivityFailureReportedWhileTheWorkerCloses() throws Throwable {
+    // close() lets the work in flight finish. An activity that fails then, and whose failure the
+    // sidecar takes, failed for real: the worker did not stop it.
+    when(executor.execute(any(), any(), any(), eq(TASK_ID), any(), isNull()))
+        .thenThrow(new IllegalStateException("broke"));
+
+    List<LogRecord> warnings = warningsLoggedWhile(runner(new AtomicInteger(), true, false));
+
+    verify(sidecarClient).completeActivityTask(any());
+    assertEquals(1, warnings.size());
   }
 
   @Test

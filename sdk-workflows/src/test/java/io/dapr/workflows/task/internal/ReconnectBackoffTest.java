@@ -47,6 +47,16 @@ class ReconnectBackoffTest {
   }
 
   @Test
+  void delayDoublesUpToTheCapItIsGiven() {
+    ReconnectBackoff backoff = new ReconnectBackoff(now::get, () -> 1.0, 0, 5_000);
+
+    long[] expected = {1000, 2000, 4000, 5000, 5000};
+    for (long delay : expected) {
+      assertEquals(delay, dropAfter(backoff, 2));
+    }
+  }
+
+  @Test
   void jitterKeepsTheDelayBetweenHalfAndAllOfItsStep() {
     ReconnectBackoff lowest = new ReconnectBackoff(now::get, () -> 0.0, BUDGET_MILLIS);
     assertEquals(500, dropAfter(lowest, 2));

@@ -23,20 +23,28 @@ import io.grpc.Server;
 import io.grpc.Status;
 import io.grpc.inprocess.InProcessChannelBuilder;
 import io.grpc.inprocess.InProcessServerBuilder;
+import io.grpc.stub.ServerCallStreamObserver;
 import io.grpc.stub.StreamObserver;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
 import java.util.concurrent.AbstractExecutorService;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.IntConsumer;
+import java.util.logging.Handler;
+import java.util.logging.Level;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -62,6 +70,8 @@ class DurableTaskGrpcWorkerStreamCloseTest {
   private final AtomicInteger streams = new AtomicInteger();
   /** Hand the work item out on every stream, as a sidecar does that runs the work again. */
   private volatile boolean redeliver;
+  /** Whether the activity restores the interrupt flag when it is interrupted. */
+  private volatile boolean restoreInterrupt = true;
 
   @AfterEach
   void tearDown() throws Exception {
@@ -140,7 +150,9 @@ class DurableTaskGrpcWorkerStreamCloseTest {
                 releaseActivity.await();
               } catch (InterruptedException e) {
                 activityInterrupted.countDown();
-                Thread.currentThread().interrupt();
+                if (restoreInterrupt) {
+                  Thread.currentThread().interrupt();
+                }
                 throw new IllegalStateException("interrupted", e);
               }
               return "done";
@@ -149,6 +161,84 @@ class DurableTaskGrpcWorkerStreamCloseTest {
         })
         .build();
     worker.start();
+  }
+
+  @Test
+  void workItemRejectedBecauseTheWorkerClosesIsNotLoggedAsAnExecutorShutDown() throws Exception {
+    // close() can shut the executor down between the worker's own check and its submit. The
+    // rejection that follows belongs to an ordinary close.
+    ExecutorService delegate = Executors.newCachedThreadPool();
+    List<LogRecord> severe = new CopyOnWriteArrayList<>();
+    Handler handler = new Handler() {
+      @Override
+      public void publish(LogRecord logRecord) {
+        if (logRecord.getLevel().intValue() >= Level.SEVERE.intValue()) {
+          severe.add(logRecord);
+        }
+      }
+
+      @Override
+      public void flush() {
+      }
+
+      @Override
+      public void close() {
+      }
+    };
+    Logger workerLogger = Logger.getLogger(DurableTaskGrpcWorker.class.getPackage().getName());
+    java.lang.reflect.Field isNormalShutdown = DurableTaskGrpcWorker.class.getDeclaredField("isNormalShutdown");
+    isNormalShutdown.setAccessible(true);
+    Thread closer = new Thread(() -> worker.close());
+    ExecutorService closesOnTheFirstSubmission = gatedExecutor(delegate, submission -> {
+      if (submission == 1) {
+        closer.start();
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        try {
+          while (!isNormalShutdown.getBoolean(worker) && System.nanoTime() < deadline) {
+            Thread.onSpinWait();
+          }
+        } catch (IllegalAccessException e) {
+          throw new IllegalStateException(e);
+        }
+        delegate.shutdown();
+      }
+    });
+    workerLogger.addHandler(handler);
+    try {
+      startWorker(closesOnTheFirstSubmission, 1);
+      closer.join(TimeUnit.SECONDS.toMillis(10));
+      java.lang.reflect.Field workerThread = DurableTaskGrpcWorker.class.getDeclaredField("workerThread");
+      workerThread.setAccessible(true);
+      ((Thread) workerThread.get(worker)).join(TimeUnit.SECONDS.toMillis(10));
+      worker = null;
+
+      assertFalse(closer.isAlive(), "close() should have returned");
+      assertTrue(severe.isEmpty(), () -> "an ordinary close logged: " + severe.get(0).getMessage());
+    } finally {
+      workerLogger.removeHandler(handler);
+      delegate.shutdownNow();
+    }
+  }
+
+  @Test
+  void activityThatSwallowsTheInterruptOfAForcedCloseReportsNothing() throws Exception {
+    // close() interrupts the work still running once its wait runs out. An activity that wraps
+    // the interrupt in its own exception, and does not restore the flag, then fails because of
+    // the worker. The stream is gone and the sidecar runs the activity again, but the channel is
+    // the caller's and still open: a report of that failure would reach the sidecar.
+    restoreInterrupt = false;
+    startWorker();
+    assertTrue(activityStarted.await(10, TimeUnit.SECONDS), "the activity should have started");
+    java.lang.reflect.Field closeWait = DurableTaskGrpcWorker.class.getDeclaredField("closeWaitMillis");
+    closeWait.setAccessible(true);
+    closeWait.setLong(worker, 200);
+
+    worker.close();
+    worker = null;
+
+    assertTrue(activityInterrupted.await(10, TimeUnit.SECONDS), "close() stops the work it waited for in vain");
+    assertFalse(reported.await(1, TimeUnit.SECONDS),
+        "the failure is the worker's doing, and would be taken for the activity's own");
   }
 
   @Test
@@ -225,17 +315,259 @@ class DurableTaskGrpcWorkerStreamCloseTest {
   }
 
   @Test
-  void workerReconnectsAndRunsTheWorkAgainWhenItsExecutorRejectsATask() throws Exception {
-    // A supplied executor that is full rejects a task. That must cost one stream, not the worker:
-    // a worker whose thread has ended serves no workflow again until the process restarts.
-    AtomicInteger submissions = new AtomicInteger();
+  void workItemTheExecutorRejectsIsSubmittedAgainOnTheSameStream() throws Exception {
+    // A supplied executor that is full rejects a task. It costs neither the worker, whose thread
+    // would serve no workflow again, nor the stream, whose running work would be cancelled.
     ExecutorService delegate = Executors.newCachedThreadPool();
-    ExecutorService rejectsFirst = new AbstractExecutorService() {
+    ExecutorService rejectsFirst = gatedExecutor(delegate, submission -> {
+      if (submission == 1) {
+        throw new RejectedExecutionException("queue is full");
+      }
+    });
+    try {
+      releaseActivity.countDown();
+      startWorker(rejectsFirst, 1);
+
+      assertTrue(reported.await(20, TimeUnit.SECONDS), "the work item runs once the executor takes it");
+      assertEquals("\"done\"", reports.get(0).getResult().getValue());
+      assertEquals(1, streams.get(), "the stream stays open");
+    } finally {
+      delegate.shutdownNow();
+    }
+  }
+
+  @Test
+  void waitForRoomInAFullExecutorEndsWhenTheSidecarEndsTheStream() throws Exception {
+    // The worker waits for room for the third work item, and reads nothing meanwhile. The
+    // executor never makes room: the first activity runs until it is stopped. The sidecar then
+    // ends the stream and runs its work again elsewhere, so the worker must stop waiting, cancel
+    // the stream's work and reconnect.
+    ThreadPoolExecutor bounded = new ThreadPoolExecutor(
+        1, 1, 0, TimeUnit.MILLISECONDS, new ArrayBlockingQueue<>(1));
+    CountDownLatch waitingForRoom = new CountDownLatch(1);
+    ExecutorService full = gatedExecutor(bounded, submission -> {
+      // The third submission is rejected; the fourth is the worker trying it again.
+      if (submission == 4) {
+        waitingForRoom.countDown();
+      }
+    });
+    try {
+      startWorker(full, 3);
+      assertTrue(waitingForRoom.await(10, TimeUnit.SECONDS), "the worker should be waiting for room");
+
+      firstStream.get().onError(Status.UNAVAILABLE.withDescription("sidecar is gone").asRuntimeException());
+
+      assertTrue(activityInterrupted.await(10, TimeUnit.SECONDS),
+          "the worker stops waiting and cancels the work of the ended stream");
+      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+      while (streams.get() < 2 && System.nanoTime() < deadline) {
+        Thread.sleep(20);
+      }
+      assertEquals(2, streams.get(), "the worker reconnects");
+      assertTrue(reports.isEmpty(), "the cancelled work reports nothing");
+    } finally {
+      bounded.shutdownNow();
+    }
+  }
+
+  @Test
+  void nothingIsCancelledWhileAFullExecutorMakesRoom() throws Exception {
+    // One thread and room for one more in its queue: the third work item does not fit until the
+    // first is done. Under a steady backlog, dropping the stream for it would cancel the running
+    // work every time, and nothing would ever finish.
+    ThreadPoolExecutor bounded = new ThreadPoolExecutor(
+        1, 1, 0, TimeUnit.MILLISECONDS, new ArrayBlockingQueue<>(1));
+    try {
+      startWorker(bounded, 3);
+      assertTrue(activityStarted.await(10, TimeUnit.SECONDS), "the first activity should have started");
+      assertFalse(activityInterrupted.await(500, TimeUnit.MILLISECONDS),
+          "the running activity is left alone while the worker waits for room");
+
+      releaseActivity.countDown();
+
+      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+      while (reports.size() < 3 && System.nanoTime() < deadline) {
+        Thread.sleep(20);
+      }
+      assertEquals(3, reports.size(), "each work item runs once and reports");
+      for (OrchestratorService.ActivityResponse report : reports) {
+        assertEquals("\"done\"", report.getResult().getValue());
+      }
+      assertEquals(1, activityInterrupted.getCount(), "nothing was cancelled");
+      assertEquals(1, streams.get(), "the stream stays open");
+    } finally {
+      bounded.shutdownNow();
+    }
+  }
+
+  @Test
+  void workerStopsWhenItsSuppliedExecutorHasBeenShutDown() throws Exception {
+    // An executor its owner shut down will never take a task again. Reconnecting would only take
+    // work from the sidecar and give it back, again and again.
+    ExecutorService executor = Executors.newCachedThreadPool();
+    executor.shutdown();
+    redeliver = true;
+    startWorker(executor, 1);
+
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+    while (streams.get() < 1 && System.nanoTime() < deadline) {
+      Thread.sleep(10);
+    }
+    assertEquals(1, streams.get());
+    // A reconnect after a drop waits at most 1 second the first time.
+    Thread.sleep(3000);
+    assertEquals(1, streams.get(), "the worker must not reconnect to hand out work it cannot run");
+  }
+
+  @Test
+  void workIsCancelledWhenItsExecutorIsShutDownUnderIt() throws Exception {
+    // The executor accepted the running activity, then its owner shut it down. The next work item
+    // is rejected and the worker stops; the stream has closed, so the sidecar runs the activity
+    // again, and this worker's copy must stop and report nothing.
+    ExecutorService executor = Executors.newCachedThreadPool();
+    try {
+      startWorker(executor, 1);
+      assertTrue(activityStarted.await(10, TimeUnit.SECONDS), "the activity should have started");
+
+      executor.shutdown();
+      firstStream.get().onNext(OrchestratorService.WorkItem.newBuilder()
+          .setCompletionToken("token-next")
+          .setActivityRequest(OrchestratorService.ActivityRequest.newBuilder()
+              .setName("Blocking")
+              .setTaskId(8)
+              .setWorkflowInstance(Orchestration.WorkflowInstance.newBuilder().setInstanceId("instance-1")))
+          .build());
+
+      assertTrue(activityInterrupted.await(10, TimeUnit.SECONDS),
+          "the activity of the closed stream must be cancelled, or it runs twice at once");
+      assertFalse(reported.await(1, TimeUnit.SECONDS), "the cancelled run reports nothing");
+      assertEquals(1, streams.get());
+    } finally {
+      executor.shutdownNow();
+    }
+  }
+
+  @Test
+  void workOfAStreamTheWorkerDroppedReportsNothingBeforeTheLoopHasCleanedUp() throws Exception {
+    // "Lost" cannot be reported and has no completion token, so its runner drops the stream at
+    // once. "Late" finishes just after. The loop thread is held up handing out a third work item,
+    // so it has not cleaned up the stream yet: "Late" must see the stream closed all the same.
+    CountDownLatch lostDropped = new CountDownLatch(1);
+    CountDownLatch releaseLate = new CountDownLatch(1);
+    CountDownLatch releaseLoop = new CountDownLatch(1);
+    List<Integer> delivered = new CopyOnWriteArrayList<>();
+    ExecutorService delegate = Executors.newCachedThreadPool();
+    ExecutorService holdsTheThirdSubmission = gatedExecutor(delegate, submission -> {
+      if (submission == 3) {
+        try {
+          releaseLoop.await();
+        } catch (InterruptedException e) {
+          Thread.currentThread().interrupt();
+          throw new RejectedExecutionException(e);
+        }
+      }
+    });
+
+    TaskHubSidecarServiceGrpc.TaskHubSidecarServiceImplBase sidecar =
+        new TaskHubSidecarServiceGrpc.TaskHubSidecarServiceImplBase() {
+          @Override
+          public void getWorkItems(OrchestratorService.GetWorkItemsRequest request,
+              StreamObserver<OrchestratorService.WorkItem> responseObserver) {
+            if (streams.incrementAndGet() != 1) {
+              return;
+            }
+            ((ServerCallStreamObserver<OrchestratorService.WorkItem>) responseObserver)
+                .setOnCancelHandler(lostDropped::countDown);
+            responseObserver.onNext(activityWithoutToken("Lost", 1));
+            responseObserver.onNext(activityWithoutToken("Late", 2));
+            responseObserver.onNext(activityWithoutToken("Late", 3));
+          }
+
+          @Override
+          public void completeActivityTask(OrchestratorService.ActivityResponse request,
+              StreamObserver<OrchestratorService.CompleteTaskResponse> responseObserver) {
+            if (request.getTaskId() == 1) {
+              responseObserver.onError(Status.UNAVAILABLE.withDescription("sidecar is gone").asRuntimeException());
+              return;
+            }
+            delivered.add(request.getTaskId());
+            responseObserver.onNext(OrchestratorService.CompleteTaskResponse.getDefaultInstance());
+            responseObserver.onCompleted();
+          }
+        };
+    String serverName = InProcessServerBuilder.generateName();
+    server = InProcessServerBuilder.forName(serverName).directExecutor().addService(sidecar).build().start();
+    channel = InProcessChannelBuilder.forName(serverName).directExecutor().build();
+    worker = new DurableTaskGrpcWorkerBuilder()
+        .grpcChannel(channel)
+        .withExecutorService(holdsTheThirdSubmission)
+        .addActivity(activity("Lost", () -> "lost"))
+        .addActivity(activity("Late", () -> {
+          releaseLate.await();
+          return "late";
+        }))
+        .build();
+    try {
+      worker.start();
+
+      assertTrue(lostDropped.await(10, TimeUnit.SECONDS), "the result of Lost cannot be delivered");
+      releaseLate.countDown();
+      Thread.sleep(1000);
+
+      assertFalse(delivered.contains(2), "Late belongs to a stream the worker dropped: " + delivered);
+    } finally {
+      releaseLoop.countDown();
+      delegate.shutdownNow();
+    }
+  }
+
+  private static OrchestratorService.WorkItem activityWithoutToken(String name, int taskId) {
+    return OrchestratorService.WorkItem.newBuilder()
+        .setActivityRequest(OrchestratorService.ActivityRequest.newBuilder()
+            .setName(name)
+            .setTaskId(taskId)
+            .setWorkflowInstance(Orchestration.WorkflowInstance.newBuilder().setInstanceId("instance-1")))
+        .build();
+  }
+
+  /** What an activity does, allowed to throw so it can wait. */
+  private interface ActivityBody {
+    Object run() throws Exception;
+  }
+
+  private static TaskActivityFactory activity(String name, ActivityBody body) {
+    return new TaskActivityFactory() {
+      @Override
+      public String getName() {
+        return name;
+      }
+
+      @Override
+      public TaskActivity create() {
+        return ctx -> {
+          try {
+            return body.run();
+          } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("interrupted", e);
+          } catch (Exception e) {
+            throw new IllegalStateException(e);
+          }
+        };
+      }
+    };
+  }
+
+  /**
+   * An executor that hands each task to {@code delegate} after running {@code gate} with the
+   * number of the submission, counting from 1. The gate may throw to reject the task.
+   */
+  private static ExecutorService gatedExecutor(ExecutorService delegate, IntConsumer gate) {
+    AtomicInteger submissions = new AtomicInteger();
+    return new AbstractExecutorService() {
       @Override
       public void execute(Runnable command) {
-        if (submissions.incrementAndGet() == 1) {
-          throw new RejectedExecutionException("queue is full");
-        }
+        gate.accept(submissions.incrementAndGet());
         delegate.execute(command);
       }
 
@@ -264,36 +596,5 @@ class DurableTaskGrpcWorkerStreamCloseTest {
         return delegate.awaitTermination(timeout, unit);
       }
     };
-    try {
-      redeliver = true;
-      releaseActivity.countDown();
-      startWorker(rejectsFirst, 1);
-
-      assertTrue(reported.await(20, TimeUnit.SECONDS),
-          "the worker reconnects, and the work the sidecar hands out again runs and reports");
-      assertEquals("\"done\"", reports.get(0).getResult().getValue());
-      assertTrue(streams.get() >= 2, "the stream of the rejected work item was closed and a new one opened");
-    } finally {
-      delegate.shutdownNow();
-    }
-  }
-
-  @Test
-  void workerStopsWhenItsSuppliedExecutorHasBeenShutDown() throws Exception {
-    // An executor its owner shut down will never take a task again. Reconnecting would only take
-    // work from the sidecar and give it back, again and again.
-    ExecutorService executor = Executors.newCachedThreadPool();
-    executor.shutdown();
-    redeliver = true;
-    startWorker(executor, 1);
-
-    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-    while (streams.get() < 1 && System.nanoTime() < deadline) {
-      Thread.sleep(10);
-    }
-    assertEquals(1, streams.get());
-    // A reconnect after a drop waits at most 1 second the first time.
-    Thread.sleep(3000);
-    assertEquals(1, streams.get(), "the worker must not reconnect to hand out work it cannot run");
   }
 }

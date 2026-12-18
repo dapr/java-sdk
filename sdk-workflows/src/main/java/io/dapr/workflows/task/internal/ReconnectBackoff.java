@@ -19,27 +19,28 @@ import java.util.function.DoubleSupplier;
 import java.util.function.LongSupplier;
 
 /**
- * How long the worker waits before it opens a new work-item stream after dropping one itself.
+ * How long the worker waits before it opens a new work-item stream after one ended in trouble.
  *
  * <p>The worker drops its stream when it cannot report a result, so that the sidecar runs the work
  * again. If the report fails the same way every time, each new stream would end in another drop.
- * The delay therefore doubles from about 1 second to a cap of 30 seconds, with jitter so many
- * workers do not reconnect together, and starts over once a stream has stayed healthy for a
- * minute. A stream the worker dropped was not healthy for the time a report was failing before the
- * drop, so that time does not count.</p>
+ * A sidecar that is starting, stopping or overloaded can likewise end each stream as soon as it
+ * opens. The delay therefore doubles from about 1 second to a cap, with jitter so many workers do
+ * not reconnect together, and starts over once a stream has stayed healthy for a minute. A stream
+ * the worker dropped was not healthy for the time a report was failing before the drop, so that
+ * time does not count.</p>
  *
  * <p>Not thread-safe: used by the worker's single stream loop.</p>
  */
 public final class ReconnectBackoff {
   static final long BASE_DELAY_MILLIS = 1_000;
-  static final long MAX_DELAY_MILLIS = 30_000;
+  /** The cap of the delay unless another is given. */
+  public static final long MAX_DELAY_MILLIS = 30_000;
   static final long RESET_AFTER_NANOS = 60_000_000_000L;
-  // 1s doubled five times passes the cap.
-  private static final int MAX_DOUBLINGS = 5;
 
   private final LongSupplier nanoTime;
   private final DoubleSupplier random;
   private final long troubleBeforeDropNanos;
+  private final long maxDelayMillis;
   // How far the delay has doubled; it stops where the delay reaches its cap.
   private int doublings;
   private int consecutiveDrops;
@@ -52,13 +53,37 @@ public final class ReconnectBackoff {
    *                                dropped its stream: the report retry budget
    */
   public ReconnectBackoff(long troubleBeforeDropMillis) {
-    this(System::nanoTime, () -> ThreadLocalRandom.current().nextDouble(), troubleBeforeDropMillis);
+    this(troubleBeforeDropMillis, MAX_DELAY_MILLIS);
   }
 
-  ReconnectBackoff(LongSupplier nanoTime, DoubleSupplier random, long troubleBeforeDropMillis) {
+  /**
+   * Creates a backoff on the system clock.
+   *
+   * @param troubleBeforeDropMillis how long a report may have been failing before the worker
+   *                                dropped its stream: the report retry budget
+   * @param maxDelayMillis          the cap of the delay
+   */
+  public ReconnectBackoff(long troubleBeforeDropMillis, long maxDelayMillis) {
+    this(System::nanoTime, () -> ThreadLocalRandom.current().nextDouble(), troubleBeforeDropMillis, maxDelayMillis);
+  }
+
+  /**
+   * Creates a backoff on the given clock and source of jitter.
+   *
+   * @param nanoTime                the clock, in nanoseconds
+   * @param random                  values from 0 to 1 that set where each delay falls in its step
+   * @param troubleBeforeDropMillis how long a report may have been failing before the worker
+   *                                dropped its stream: the report retry budget
+   */
+  public ReconnectBackoff(LongSupplier nanoTime, DoubleSupplier random, long troubleBeforeDropMillis) {
+    this(nanoTime, random, troubleBeforeDropMillis, MAX_DELAY_MILLIS);
+  }
+
+  ReconnectBackoff(LongSupplier nanoTime, DoubleSupplier random, long troubleBeforeDropMillis, long maxDelayMillis) {
     this.nanoTime = nanoTime;
     this.random = random;
     this.troubleBeforeDropNanos = TimeUnit.MILLISECONDS.toNanos(troubleBeforeDropMillis);
+    this.maxDelayMillis = maxDelayMillis;
     this.streamOpenedAt = nanoTime.getAsLong();
   }
 
@@ -89,14 +114,14 @@ public final class ReconnectBackoff {
   }
 
   /**
-   * Returns how long to wait before reconnecting after the worker dropped its stream, and counts
-   * the drop.
+   * Returns how long to wait before reconnecting after a stream that ended in trouble, and counts
+   * it.
    *
    * @return the delay in milliseconds, between half of and the whole of the current step
    */
   public long nextDelayMillis() {
-    long step = Math.min(MAX_DELAY_MILLIS, BASE_DELAY_MILLIS << this.doublings);
-    if (this.doublings < MAX_DOUBLINGS) {
+    long step = Math.min(this.maxDelayMillis, BASE_DELAY_MILLIS << this.doublings);
+    if (step < this.maxDelayMillis) {
       this.doublings++;
     }
     this.consecutiveDrops++;
@@ -104,9 +129,9 @@ public final class ReconnectBackoff {
   }
 
   /**
-   * Returns how many drops in a row the next delay accounts for.
+   * Returns how many streams in a row ended in trouble, the one the last delay was for included.
    *
-   * @return the number of consecutive drops
+   * @return the number of consecutive streams that ended in trouble
    */
   public int consecutiveDrops() {
     return this.consecutiveDrops;

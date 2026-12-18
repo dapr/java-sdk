@@ -20,6 +20,7 @@ import io.dapr.durabletask.implementation.protobuf.OrchestratorActions;
 import io.dapr.durabletask.implementation.protobuf.OrchestratorService;
 import io.dapr.durabletask.implementation.protobuf.TaskHubSidecarServiceGrpc;
 import io.dapr.workflows.task.exception.WorkflowFailureDetails;
+import io.dapr.workflows.task.internal.ReconnectBackoff;
 import io.dapr.workflows.task.internal.TaskOrchestrationExecutor;
 import io.dapr.workflows.task.internal.TaskOrchestratorResult;
 import io.dapr.workflows.task.internal.WorkflowHistoryCache;
@@ -32,6 +33,7 @@ import javax.annotation.Nullable;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 import java.util.logging.Level;
 import java.util.logging.Logger;
@@ -39,10 +41,18 @@ import java.util.logging.Logger;
 public class OrchestratorRunner extends DurableRunner {
   private static final Logger logger = Logger.getLogger(OrchestratorRunner.class.getPackage().getName());
 
+  /**
+   * For how long, from its first run, a turn that runs out of memory is run here again before its
+   * workflow is failed: long enough for the memory other work holds to be freed.
+   */
+  static final long OUT_OF_MEMORY_RERUN_MILLIS = 120_000;
+
   private final OrchestratorService.WorkflowRequest orchestratorRequest;
   private final TaskOrchestrationExecutor taskOrchestrationExecutor;
   @Nullable
   private final WorkflowHistoryCache historyCache;
+  // The stream the cache served when this work item arrived: a write after it moved on is refused.
+  private final long cacheGeneration;
 
   /**
    * Constructs a new instance of the OrchestratorRunner class.
@@ -119,18 +129,40 @@ public class OrchestratorRunner extends DurableRunner {
     this.orchestratorRequest = workItem.getWorkflowRequest();
     this.taskOrchestrationExecutor = taskOrchestrationExecutor;
     this.historyCache = historyCache;
+    this.cacheGeneration = historyCache != null ? historyCache.generation() : 0;
   }
 
   @Override
   public void run() {
     try {
-      try {
-        runTurn();
-      } catch (Throwable e) {
-        if (isReportStarted() || isStreamClosed() || mayPassOnRerun(e)) {
-          throw e;
+      long startedAt = this.nanoTime.getAsLong();
+      // The waits grow as the worker's reconnects do: from about a second, doubling to 30.
+      ReconnectBackoff rerunBackoff = new ReconnectBackoff(this.nanoTime, this.random, 0);
+      for (int run = 1; ; run++) {
+        try {
+          runTurn();
+          return;
+        } catch (Throwable e) {
+          if (isReportStarted() || isStreamClosed()) {
+            throw e;
+          }
+          long ranForMillis = TimeUnit.NANOSECONDS.toMillis(this.nanoTime.getAsLong() - startedAt);
+          if (!mayPassOnRerun(e) || ranForMillis >= OUT_OF_MEMORY_RERUN_MILLIS) {
+            reportFailedTurn(e);
+            return;
+          }
+          long delayMillis = rerunBackoff.nextDelayMillis();
+          logger.log(Level.WARNING, String.format(
+              "The turn of instance '%s' failed on run %d; running it again in %d ms.",
+              orchestratorRequest.getInstanceId(), run, delayMillis), e);
+          if (!waitBeforeRetry(delayMillis)) {
+            throw e;
+          }
+          if (isShuttingDown() || isStreamClosed()) {
+            // The stream ends with the worker, or has ended: the sidecar runs the turn again.
+            return;
+          }
         }
-        reportFailedTurn(e);
       }
     } catch (Throwable e) {
       abandonIfUnreported(e);
@@ -139,10 +171,11 @@ public class OrchestratorRunner extends DurableRunner {
 
   /**
    * Whether a failure comes from the state of this process and not from the workflow: memory ran
-   * out. The turn may pass when it runs again, here or on another worker, so the workflow is not
-   * failed for it. A stack overflow is the workflow's own doing, and so is a class that cannot be
-   * loaded (a static initializer that throws, a missing dependency): it fails the same way on
-   * every run of this worker, and each drop of the stream would cancel every other work item.
+   * out. The turn may pass on another run, once other work has freed memory, so it runs again
+   * here, for {@link #OUT_OF_MEMORY_RERUN_MILLIS}, before the workflow is failed for it. Here and
+   * not by dropping the stream, which would cancel every other work item of this worker each
+   * time. A stack overflow is the workflow's own doing, and so is a class that cannot be loaded (a
+   * static initializer that throws, a missing dependency): it fails the same way on every run.
    */
   private static boolean mayPassOnRerun(Throwable failure) {
     return failure instanceof VirtualMachineError && !(failure instanceof StackOverflowError);
@@ -162,7 +195,7 @@ public class OrchestratorRunner extends DurableRunner {
    * serialized. Such a failure repeats on every run, so running the turn again would not help, and
    * dropping the stream for it would cancel every other work item of this worker each time. That
    * goes for an {@link Error} of the workflow's own code too, such as a failed assertion or a
-   * class that cannot be loaded.
+   * class that cannot be loaded, and for a turn that still runs out of memory on its last run.
    */
   private void reportFailedTurn(Throwable failure) {
     String instanceId = orchestratorRequest.getInstanceId();
@@ -266,10 +299,12 @@ public class OrchestratorRunner extends DurableRunner {
         .mapToInt(OrchestratorActions.WorkflowAction::getId)
         .min()
         .orElse(0);
-    // The custom status goes too: it may be what made the turn too large.
+    // The custom status and the version (its patch names) go too: either may be what made the
+    // turn too large.
     return response.toBuilder()
         .clearActions()
         .setCustomStatus(StringValue.of(""))
+        .clearVersion()
         .addActions(OrchestratorActions.WorkflowAction.newBuilder()
             .setId(id)
             .setCompleteWorkflow(OrchestratorActions.CompleteWorkflowAction.newBuilder()
@@ -279,10 +314,8 @@ public class OrchestratorRunner extends DurableRunner {
   }
 
   private void forgetHistory(String instanceId) {
-    if (this.historyCache != null
-        && this.historyCache.isLatestDispatch(instanceId, workItem.getCompletionToken())) {
-      this.historyCache.remove(instanceId);
-      this.historyCache.forgetDispatch(instanceId);
+    if (this.historyCache != null) {
+      this.historyCache.forgetIfCurrent(instanceId, workItem.getCompletionToken(), this.cacheGeneration);
     }
   }
 
@@ -325,26 +358,24 @@ public class OrchestratorRunner extends DurableRunner {
    * response by completion token, but the cache write would otherwise overwrite the newer
    * dispatch's prefix and poison the next delta reconstruction. The length check does not always
    * catch this: after a continue-as-new the stale prefix can have the same length as the good
-   * one.</p>
+   * one. The check and the write are one step in the cache, so the worker cannot start the next
+   * stream, or note a newer dispatch, between them.</p>
    */
   void updateHistoryCache(
       String instanceId,
       List<HistoryEvents.HistoryEvent> pastEvents,
       TaskOrchestratorResult result) {
     // A turn whose stream has closed must not write: the next stream starts with an empty cache.
-    if (this.historyCache == null
-        || isStreamClosed()
-        || !this.historyCache.isLatestDispatch(instanceId, workItem.getCompletionToken())) {
+    if (this.historyCache == null || isStreamClosed()) {
       return;
     }
 
     boolean ended = result.getActions().stream()
         .anyMatch(OrchestratorActions.WorkflowAction::hasCompleteWorkflow);
     if (ended) {
-      this.historyCache.remove(instanceId);
-      this.historyCache.forgetDispatch(instanceId);
+      forgetHistory(instanceId);
     } else {
-      this.historyCache.put(instanceId, pastEvents);
+      this.historyCache.putIfCurrent(instanceId, workItem.getCompletionToken(), this.cacheGeneration, pastEvents);
     }
   }
 }

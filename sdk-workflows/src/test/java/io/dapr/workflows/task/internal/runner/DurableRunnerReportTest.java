@@ -40,15 +40,18 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BooleanSupplier;
 import java.util.logging.Logger;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -159,11 +162,12 @@ class DurableRunnerReportTest {
         sidecarClient, null, teardowns::incrementAndGet, () -> false, () -> false);
     runner.rpcTimeoutMillis = 200;
     runner.retryBaseMillis = 10;
-    runner.retryBudgetMillis = 1_000;
+    runner.retryBudgetMillis = 2_000;
 
     runner.run();
 
-    // Attempts of up to 200 ms with short waits between them, within a 1 second budget.
+    // Attempts of up to 200 ms with short waits between them, within a 2 second budget: about 8,
+    // fewer when a loaded machine is slow to start the first call.
     assertTrue(sidecar.activityReports.get() >= 3, "attempts: " + sidecar.activityReports.get());
     assertEquals(1, teardowns.get());
   }
@@ -234,18 +238,85 @@ class DurableRunnerReportTest {
   }
 
   @Test
-  void workflowTurnThatRunsOutOfMemoryDropsTheStream() {
-    // Running out of memory says nothing about the workflow: run the turn again.
+  void workflowTurnThatRanOutOfMemoryRunsAgainHereAndReports() {
+    // Running out of memory says nothing about the workflow: once other work has freed memory,
+    // the turn may pass.
     TaskOrchestrationExecutor executor = mock(TaskOrchestrationExecutor.class);
-    when(executor.execute(any(), any(), any())).thenThrow(new OutOfMemoryError("heap"));
-    OrchestratorRunner runner = new OrchestratorRunner(
+    when(executor.execute(any(), any(), any()))
+        .thenThrow(new OutOfMemoryError("heap"))
+        .thenReturn(new TaskOrchestratorResult(List.of(scheduleTask()), "", null, null));
+    TaskHubSidecarServiceGrpc.TaskHubSidecarServiceBlockingStub client = mockClient();
+    OrchestratorRunner runner = clock.install(new OrchestratorRunner(
         workflowWorkItem(OrchestratorService.WorkflowRequest.newBuilder()),
-        executor, sidecarClient, null, null, teardowns::incrementAndGet, () -> false, () -> false);
+        executor, client, null, null, teardowns::incrementAndGet, () -> false, () -> false));
 
     assertDoesNotThrow(runner::run);
 
-    assertEquals(0, sidecar.workflowReports.get());
-    assertEquals(1, teardowns.get());
+    verify(executor, times(2)).execute(any(), any(), any());
+    assertEquals(750, clock.millis(), "it runs again after the first reconnect-style wait");
+    ArgumentCaptor<OrchestratorService.WorkflowResponse> captor =
+        ArgumentCaptor.forClass(OrchestratorService.WorkflowResponse.class);
+    verify(client).completeOrchestratorTask(captor.capture());
+    assertTrue(captor.getValue().getActions(0).hasScheduleTask(), "the turn of the run that passed is reported");
+    assertEquals(0, teardowns.get());
+  }
+
+  @Test
+  void workflowTurnThatKeepsRunningOutOfMemoryFailsTheWorkflowAfterTwoMinutesAndKeepsTheStream() {
+    // Dropping the stream for it would cancel every other work item of the worker, on every run,
+    // for as long as the turn runs out of memory. Failing it within seconds would fail a healthy
+    // workflow while another one holds the memory.
+    TaskOrchestrationExecutor executor = mock(TaskOrchestrationExecutor.class);
+    List<Long> runsAtMillis = new ArrayList<>();
+    when(executor.execute(any(), any(), any())).thenAnswer(invocation -> {
+      runsAtMillis.add(clock.millis());
+      throw new OutOfMemoryError("heap");
+    });
+    TaskHubSidecarServiceGrpc.TaskHubSidecarServiceBlockingStub client = mockClient();
+    OrchestratorRunner runner = clock.install(new OrchestratorRunner(
+        workflowWorkItem(OrchestratorService.WorkflowRequest.newBuilder()),
+        executor, client, null, null, teardowns::incrementAndGet, () -> false, () -> false));
+
+    assertDoesNotThrow(runner::run);
+
+    // The waits of a reconnect: steps of 1, 2, 4, 8 and 16 seconds, then 30 each, at three
+    // quarters of the step with this clock. The run that fails 2 minutes in is the last.
+    assertEquals(List.of(0L, 750L, 2250L, 5250L, 11250L, 23250L, 45750L, 68250L, 90750L, 113250L, 135750L),
+        runsAtMillis);
+    ArgumentCaptor<OrchestratorService.WorkflowResponse> captor =
+        ArgumentCaptor.forClass(OrchestratorService.WorkflowResponse.class);
+    verify(client).completeOrchestratorTask(captor.capture());
+    OrchestratorActions.CompleteWorkflowAction failure = captor.getValue().getActions(0).getCompleteWorkflow();
+    assertEquals(Orchestration.OrchestrationStatus.ORCHESTRATION_STATUS_FAILED, failure.getWorkflowStatus());
+    assertEquals(OutOfMemoryError.class.getName(), failure.getFailureDetails().getErrorType());
+    assertEquals(0, teardowns.get());
+  }
+
+  @Test
+  void workflowTurnWaitingToRunAgainStopsWhenItsStreamCloses() {
+    TaskOrchestrationExecutor executor = mock(TaskOrchestrationExecutor.class);
+    when(executor.execute(any(), any(), any())).thenThrow(new OutOfMemoryError("heap"));
+    TaskHubSidecarServiceGrpc.TaskHubSidecarServiceBlockingStub client = mockClient();
+    AtomicBoolean streamClosed = new AtomicBoolean();
+    OrchestratorRunner runner = clock.install(new OrchestratorRunner(
+        workflowWorkItem(OrchestratorService.WorkflowRequest.newBuilder()),
+        executor, client, null, null, teardowns::incrementAndGet, () -> false, streamClosed::get));
+    runner.sleeper = millis -> {
+      clock.advanceMillis(millis);
+      streamClosed.set(true);
+    };
+
+    assertDoesNotThrow(runner::run);
+
+    verify(executor).execute(any(), any(), any());
+    verify(client, never()).completeOrchestratorTask(any());
+    assertEquals(0, teardowns.get(), "the sidecar runs the turn again, as for any work of a closed stream");
+  }
+
+  private static OrchestratorActions.WorkflowAction scheduleTask() {
+    return OrchestratorActions.WorkflowAction.newBuilder()
+        .setScheduleTask(OrchestratorActions.ScheduleTaskAction.newBuilder())
+        .build();
   }
 
   @Test
@@ -444,6 +515,70 @@ class DurableRunnerReportTest {
 
     assertNull(cache.get(INSTANCE_ID));
     verify(client, never()).completeOrchestratorTask(any());
+    assertEquals(0, teardowns.get());
+  }
+
+  @Test
+  void turnOfAnEarlierStreamDoesNotWriteOverTheHistoryCacheOfTheNext() {
+    // The turn finds its stream open. Before it writes, the worker starts the next stream, and a
+    // dispatch of the instance there caches its history. Without a completion token (daprd 1.17
+    // and 1.18) the two dispatches look alike, and after a continue-as-new the old prefix can have
+    // the length the next delta expects.
+    WorkflowHistoryCache cache = new WorkflowHistoryCache(null, 0, 0);
+    List<HistoryEvents.HistoryEvent> nextStreams =
+        List.of(HistoryEvents.HistoryEvent.newBuilder().setEventId(2).build());
+    AtomicBoolean nextStreamStarted = new AtomicBoolean();
+    BooleanSupplier isStreamClosed = () -> {
+      // What the worker does once the turn has looked.
+      if (nextStreamStarted.compareAndSet(false, true)) {
+        cache.reset();
+        cache.noteDispatch(INSTANCE_ID, "");
+        cache.put(INSTANCE_ID, nextStreams);
+      }
+      return false;
+    };
+    cache.noteDispatch(INSTANCE_ID, "");
+    OrchestratorRunner runner = new OrchestratorRunner(
+        workflowWorkItem(OrchestratorService.WorkflowRequest.newBuilder(), ""),
+        orchestrationExecutor(), mockClient(), null, cache, teardowns::incrementAndGet, () -> false, isStreamClosed);
+
+    runner.updateHistoryCache(INSTANCE_ID,
+        List.of(HistoryEvents.HistoryEvent.newBuilder().setEventId(1).build()),
+        new TaskOrchestratorResult(List.of(scheduleTask()), "", null, null));
+
+    assertTrue(nextStreamStarted.get());
+    assertEquals(nextStreams, cache.get(INSTANCE_ID));
+  }
+
+  @Test
+  void failedTurnInPlaceOfATooLargeOneCarriesNoVersion() {
+    // The version's patch names may be what made the turn too large. Kept, they would make the
+    // failure too large as well, and the turn would be run again and again instead of failing.
+    TaskOrchestrationExecutor executor = mock(TaskOrchestrationExecutor.class);
+    when(executor.execute(any(), any(), any())).thenReturn(new TaskOrchestratorResult(
+        List.of(OrchestratorActions.WorkflowAction.newBuilder()
+            .setScheduleTask(OrchestratorActions.ScheduleTaskAction.newBuilder())
+            .build()),
+        "", "v2", List.of("patch-1", "patch-2")));
+    TaskHubSidecarServiceGrpc.TaskHubSidecarServiceBlockingStub client = mockClient();
+    when(client.completeOrchestratorTask(any()))
+        .thenThrow(new StatusRuntimeException(Status.RESOURCE_EXHAUSTED
+            .withDescription("grpc: received message larger than max (5000000 vs. 4194304)")))
+        .thenReturn(OrchestratorService.CompleteTaskResponse.getDefaultInstance());
+    OrchestratorRunner runner = new OrchestratorRunner(
+        workflowWorkItem(OrchestratorService.WorkflowRequest.newBuilder()),
+        executor, client, null, null, teardowns::incrementAndGet, () -> false, () -> false);
+
+    runner.run();
+
+    ArgumentCaptor<OrchestratorService.WorkflowResponse> reports =
+        ArgumentCaptor.forClass(OrchestratorService.WorkflowResponse.class);
+    verify(client, times(2)).completeOrchestratorTask(reports.capture());
+    assertTrue(reports.getAllValues().get(0).hasVersion());
+    OrchestratorService.WorkflowResponse failure = reports.getAllValues().get(1);
+    assertEquals("ResultTooLarge",
+        failure.getActions(0).getCompleteWorkflow().getFailureDetails().getErrorType());
+    assertFalse(failure.hasVersion(), "the failure must not carry what may have made the turn too large");
     assertEquals(0, teardowns.get());
   }
 }
