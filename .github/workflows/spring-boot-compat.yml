@@ -47,12 +47,16 @@ jobs:
         jackson3=$(prop jackson-bom.version)
         netty=$(prop netty.version)
         otel=$(prop opentelemetry.version)
+        # The OpenTelemetry BOM manages opentelemetry-exporter-zipkin up to 1.64.0, its last release.
+        # Use the same version as the API up to there, as an application on that Spring Boot gets.
+        zipkin=$(printf '%s\n' "$otel" 1.64.0 | sort -V | head -1)
         # Read by the spring-boot-managed-versions profile in pom.xml.
         {
           echo "SPRING_BOOT_MANAGED_JACKSON_VERSION=$jackson2"
           echo "SPRING_BOOT_MANAGED_JACKSON3_VERSION=$jackson3"
           echo "SPRING_BOOT_MANAGED_NETTY_VERSION=$netty"
           echo "SPRING_BOOT_MANAGED_OPENTELEMETRY_VERSION=$otel"
+          echo "SPRING_BOOT_MANAGED_OPENTELEMETRY_ZIPKIN_VERSION=$zipkin"
         } | tee -a "$GITHUB_ENV"
     - name: Integration tests using Spring Boot ${{ matrix.spring-boot-version }}
       id: integration_tests
