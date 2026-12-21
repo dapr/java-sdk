@@ -31,7 +31,7 @@ import java.util.concurrent.Callable;
 public class DaprException extends RuntimeException {
 
   /**
-   * Dapr's error code for this exception.
+   * Error code for this exception; see {@link #getErrorCode()}.
    */
   private final String errorCode;
 
@@ -202,6 +202,13 @@ public class DaprException extends RuntimeException {
 
   /**
    * Returns the exception's error code.
+   *
+   * <p>For calls made over gRPC, this is the gRPC status code name, for example {@code ABORTED} when a
+   * state ETag does not match. Dapr's own error code, for example {@code ERR_STATE_SAVE}, is the
+   * {@code reason} of the {@code ErrorInfo} detail; read it with {@link #getErrorDetails()}.
+   *
+   * <p>For calls made over HTTP, this is Dapr's error code from the response body, for example
+   * {@code ERR_STATE_SAVE}.
    *
    * @return Error code.
    */
