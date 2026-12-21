@@ -251,8 +251,8 @@ public final class DurableTaskGrpcWorker implements AutoCloseable {
       Set<Runnable> streamWork = ConcurrentHashMap.newKeySet();
       AtomicBoolean streamClosed = new AtomicBoolean();
       BooleanSupplier isStreamClosed = () -> streamClosed.get() || this.isWorkAbandoned;
-      // Set when the transport closes the GetWorkItems call. The loop hears of the end only when it
-      // next reads the stream, which it does not while it waits for room in a full executor.
+      // Set while the transport has closed the GetWorkItems call. The loop hears of the end only
+      // when it next reads the stream, which it does not while it waits for room in a full executor.
       AtomicBoolean callEnded = new AtomicBoolean();
       BooleanSupplier isStreamGone = () -> isStreamClosed.getAsBoolean() || callEnded.get();
       boolean failed = false;
@@ -288,7 +288,7 @@ public final class DurableTaskGrpcWorker implements AutoCloseable {
           try {
             // Started while streamContext is current, so the RPC inherits its cancellation.
             workItemStream = this.sidecarClient
-                .withInterceptors(onCallClosed(() -> callEnded.set(true)))
+                .withInterceptors(trackCallEnd(callEnded))
                 .getWorkItems(getWorkItemsRequest);
           } finally {
             streamContext.detach(previousContext);
@@ -560,7 +560,9 @@ public final class DurableTaskGrpcWorker implements AutoCloseable {
   @Nullable
   private Future<?> submitWhenThereIsRoom(Runnable task, BooleanSupplier isStreamGone) {
     long waitMillis = SUBMIT_RETRY_BASE_MILLIS;
-    while (true) {
+    // Checked before each attempt: the stream can end while the worker waits, and the executor
+    // can have room by the next attempt.
+    while (!this.isNormalShutdown && !isStreamGone.getAsBoolean()) {
       try {
         return this.workerPool.submit(task);
       } catch (RejectedExecutionException e) {
@@ -585,21 +587,28 @@ public final class DurableTaskGrpcWorker implements AutoCloseable {
         waitMillis = Math.min(waitMillis * 2, SUBMIT_RETRY_MAX_MILLIS);
       }
     }
+    return null;
   }
 
   /**
-   * Runs {@code onClosed} when the transport closes a call. A blocking call's own listener runs
-   * only when its thread next reads, but a stream tracer is told on the transport's thread. A
-   * call that ends cleanly, with work items it sent still unread, is closed once they are read.
+   * Keeps {@code callEnded} set while the transport has closed a call. A blocking call's own
+   * listener runs only when its thread next reads, but a stream tracer is told on the transport's
+   * thread. A call that ends, cleanly or not, with work items it sent still unread, is closed only
+   * once they are read.
+   *
+   * <p>A tracer is told of one attempt of the call. gRPC closes an attempt the sidecar did not take
+   * and goes on with a new one, made after the first has closed, so a new attempt clears the flag.
+   * None is made once a work item has arrived.</p>
    */
-  private static ClientInterceptor onCallClosed(Runnable onClosed) {
+  private static ClientInterceptor trackCallEnd(AtomicBoolean callEnded) {
     ClientStreamTracer.Factory tracers = new ClientStreamTracer.Factory() {
       @Override
       public ClientStreamTracer newClientStreamTracer(ClientStreamTracer.StreamInfo info, Metadata headers) {
+        callEnded.set(false);
         return new ClientStreamTracer() {
           @Override
           public void streamClosed(Status status) {
-            onClosed.run();
+            callEnded.set(true);
           }
         };
       }

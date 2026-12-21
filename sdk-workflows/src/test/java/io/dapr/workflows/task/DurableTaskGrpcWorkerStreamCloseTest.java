@@ -18,7 +18,14 @@ import io.dapr.durabletask.implementation.protobuf.OrchestratorService;
 import io.dapr.durabletask.implementation.protobuf.TaskHubSidecarServiceGrpc;
 import io.dapr.workflows.task.worker.DurableTaskGrpcWorker;
 import io.dapr.workflows.task.worker.DurableTaskGrpcWorkerBuilder;
+import io.grpc.CallOptions;
+import io.grpc.Channel;
+import io.grpc.ClientCall;
+import io.grpc.ClientInterceptor;
+import io.grpc.ClientStreamTracer;
 import io.grpc.ManagedChannel;
+import io.grpc.Metadata;
+import io.grpc.MethodDescriptor;
 import io.grpc.Server;
 import io.grpc.Status;
 import io.grpc.inprocess.InProcessChannelBuilder;
@@ -38,6 +45,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.IntConsumer;
@@ -72,6 +80,8 @@ class DurableTaskGrpcWorkerStreamCloseTest {
   private volatile boolean redeliver;
   /** Whether the activity restores the interrupt flag when it is interrupted. */
   private volatile boolean restoreInterrupt = true;
+  /** Added to the worker's channel when set. */
+  private volatile ClientInterceptor channelInterceptor;
 
   @AfterEach
   void tearDown() throws Exception {
@@ -130,7 +140,11 @@ class DurableTaskGrpcWorkerStreamCloseTest {
 
     String serverName = InProcessServerBuilder.generateName();
     server = InProcessServerBuilder.forName(serverName).directExecutor().addService(sidecar).build().start();
-    channel = InProcessChannelBuilder.forName(serverName).directExecutor().build();
+    InProcessChannelBuilder channelBuilder = InProcessChannelBuilder.forName(serverName).directExecutor();
+    if (channelInterceptor != null) {
+      channelBuilder.intercept(channelInterceptor);
+    }
+    channel = channelBuilder.build();
     DurableTaskGrpcWorkerBuilder builder = new DurableTaskGrpcWorkerBuilder().grpcChannel(channel);
     if (executor != null) {
       builder.withExecutorService(executor);
@@ -332,6 +346,128 @@ class DurableTaskGrpcWorkerStreamCloseTest {
       assertEquals("\"done\"", reports.get(0).getResult().getValue());
       assertEquals(1, streams.get(), "the stream stays open");
     } finally {
+      delegate.shutdownNow();
+    }
+  }
+
+  @Test
+  void workItemTheExecutorRejectsIsNotDroppedAfterGrpcRetriedTheCall() throws Exception {
+    // gRPC retries a call on a new attempt when the sidecar never processed the first one, and
+    // closes the first attempt's stream. The call goes on, so a work item it brings must still wait
+    // for room in a full executor, and not be dropped as if the stream had ended.
+    channelInterceptor = new ClientInterceptor() {
+      @Override
+      public <ReqT, RespT> ClientCall<ReqT, RespT> interceptCall(
+          MethodDescriptor<ReqT, RespT> method, CallOptions callOptions, Channel next) {
+        if (method.equals(TaskHubSidecarServiceGrpc.getGetWorkItemsMethod())) {
+          // What gRPC does when it retries a call: the tracers of the first attempt are closed,
+          // and the call goes on with a new attempt, which has tracers of its own.
+          ClientStreamTracer.StreamInfo info =
+              ClientStreamTracer.StreamInfo.newBuilder().setCallOptions(callOptions).build();
+          for (ClientStreamTracer.Factory factory : callOptions.getStreamTracerFactories()) {
+            factory.newClientStreamTracer(info, new Metadata())
+                .streamClosed(Status.UNAVAILABLE.withDescription("the sidecar refused the first attempt"));
+          }
+        }
+        return next.newCall(method, callOptions);
+      }
+    };
+    ExecutorService delegate = Executors.newCachedThreadPool();
+    ExecutorService rejectsFirst = gatedExecutor(delegate, submission -> {
+      if (submission == 1) {
+        throw new RejectedExecutionException("queue is full");
+      }
+    });
+    try {
+      releaseActivity.countDown();
+      startWorker(rejectsFirst, 1);
+
+      assertTrue(reported.await(10, TimeUnit.SECONDS), "the work item runs once the executor takes it");
+      assertEquals("\"done\"", reports.get(0).getResult().getValue());
+      assertEquals(1, streams.get(), "the stream stays open");
+    } finally {
+      delegate.shutdownNow();
+    }
+  }
+
+  @Test
+  void workItemOfAStreamThatEndedWhileTheWorkerWaitedForRoomIsNotSubmitted() throws Exception {
+    // The executor rejects the work item. While the worker waits to try again, the sidecar ends
+    // the stream, and the executor makes room. The sidecar runs that work item again, so the
+    // worker must not start a run of its own.
+    CountDownLatch callClosed = new CountDownLatch(1);
+    ClientStreamTracer.Factory toldOfTheClose = new ClientStreamTracer.Factory() {
+      @Override
+      public ClientStreamTracer newClientStreamTracer(ClientStreamTracer.StreamInfo info, Metadata headers) {
+        return new ClientStreamTracer() {
+          @Override
+          public void streamClosed(Status status) {
+            callClosed.countDown();
+          }
+        };
+      }
+    };
+    channelInterceptor = new ClientInterceptor() {
+      @Override
+      public <ReqT, RespT> ClientCall<ReqT, RespT> interceptCall(
+          MethodDescriptor<ReqT, RespT> method, CallOptions callOptions, Channel next) {
+        if (!method.equals(TaskHubSidecarServiceGrpc.getGetWorkItemsMethod())) {
+          return next.newCall(method, callOptions);
+        }
+        // Told after the worker's own tracer, which comes first in the call's options.
+        return next.newCall(method, callOptions.withStreamTracerFactory(toldOfTheClose));
+      }
+    };
+    // The worker logs that the executor is full after it has checked the stream and before it
+    // waits: the sidecar ends the stream there.
+    AtomicBoolean endedWhileWaiting = new AtomicBoolean();
+    Handler endsTheStream = new Handler() {
+      @Override
+      public void publish(LogRecord logRecord) {
+        String message = logRecord.getMessage();
+        if (message != null && message.startsWith("The executor of the Durable Task worker is full")
+            && endedWhileWaiting.compareAndSet(false, true)) {
+          firstStream.get().onCompleted();
+          try {
+            callClosed.await(10, TimeUnit.SECONDS);
+          } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+          }
+        }
+      }
+
+      @Override
+      public void flush() {
+      }
+
+      @Override
+      public void close() {
+      }
+    };
+    Logger workerLogger = Logger.getLogger(DurableTaskGrpcWorker.class.getPackage().getName());
+    ExecutorService delegate = Executors.newCachedThreadPool();
+    AtomicInteger submissions = new AtomicInteger();
+    ExecutorService hasRoomOnTheSecondTry = gatedExecutor(delegate, submission -> {
+      submissions.set(submission);
+      if (submission == 1) {
+        throw new RejectedExecutionException("queue is full");
+      }
+    });
+    workerLogger.addHandler(endsTheStream);
+    try {
+      startWorker(hasRoomOnTheSecondTry, 1);
+
+      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+      while (streams.get() < 2 && System.nanoTime() < deadline) {
+        Thread.sleep(20);
+      }
+      assertEquals(2, streams.get(), "the worker reconnects");
+      assertTrue(endedWhileWaiting.get(), "the sidecar should have ended the stream while the worker waited");
+      assertEquals(0, callClosed.getCount(), "the transport should have closed the call");
+      assertEquals(1, submissions.get(), "the work item of the ended stream is not submitted again");
+      assertEquals(1, activityStarted.getCount(), "the work item of the ended stream does not run");
+    } finally {
+      workerLogger.removeHandler(endsTheStream);
       delegate.shutdownNow();
     }
   }
