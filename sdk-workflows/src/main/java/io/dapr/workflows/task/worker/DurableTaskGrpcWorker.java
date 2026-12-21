@@ -251,8 +251,9 @@ public final class DurableTaskGrpcWorker implements AutoCloseable {
       Set<Runnable> streamWork = ConcurrentHashMap.newKeySet();
       AtomicBoolean streamClosed = new AtomicBoolean();
       BooleanSupplier isStreamClosed = () -> streamClosed.get() || this.isWorkAbandoned;
-      // Set while the transport has closed the GetWorkItems call. The loop hears of the end only
-      // when it next reads the stream, which it does not while it waits for room in a full executor.
+      // Set once the GetWorkItems call has ended, as far as the transport knows. The loop hears of
+      // the end only when it next reads the stream, which it does not while it waits for room in
+      // a full executor.
       AtomicBoolean callEnded = new AtomicBoolean();
       BooleanSupplier isStreamGone = () -> isStreamClosed.getAsBoolean() || callEnded.get();
       boolean failed = false;
@@ -347,6 +348,12 @@ public final class DurableTaskGrpcWorker implements AutoCloseable {
             }
           }
         } finally {
+          // Closing the context below ends the call, if it has not ended. Unless the worker is
+          // stopping, the stream is marked closed first, as teardownStream does: once the sidecar
+          // sees it go, it may run the stream's work again, which the cleanup below cancels.
+          if (!this.isNormalShutdown && !Thread.currentThread().isInterrupted()) {
+            streamClosed.set(true);
+          }
           // Releases this context's cancellation listener on its parent; without it the reconnect
           // loop would accumulate one per iteration.
           streamContext.close();
@@ -525,6 +532,8 @@ public final class DurableTaskGrpcWorker implements AutoCloseable {
         }
       }, isStreamGone);
       if (work == null) {
+        logger.log(Level.FINE, "Dropped a work item: its stream has ended or the worker is closing, "
+            + "so the sidecar runs it again.");
         this.finishTracked();
         return;
       }
@@ -560,8 +569,9 @@ public final class DurableTaskGrpcWorker implements AutoCloseable {
   @Nullable
   private Future<?> submitWhenThereIsRoom(Runnable task, BooleanSupplier isStreamGone) {
     long waitMillis = SUBMIT_RETRY_BASE_MILLIS;
-    // Checked before each attempt: the stream can end while the worker waits, and the executor
-    // can have room by the next attempt.
+    // A work item of a stream that has ended is not started, whether or not the executor has
+    // room: the sidecar runs it again. Checked before each attempt, as the stream can end while
+    // the worker waits, and the executor can have room by the next attempt.
     while (!this.isNormalShutdown && !isStreamGone.getAsBoolean()) {
       try {
         return this.workerPool.submit(task);
@@ -591,10 +601,11 @@ public final class DurableTaskGrpcWorker implements AutoCloseable {
   }
 
   /**
-   * Keeps {@code callEnded} set while the transport has closed a call. A blocking call's own
-   * listener runs only when its thread next reads, but a stream tracer is told on the transport's
-   * thread. A call that ends, cleanly or not, with work items it sent still unread, is closed only
-   * once they are read.
+   * Keeps {@code callEnded} set once a call has ended, as far as the transport knows. A blocking
+   * call's own listener runs only when its thread next reads, but a stream tracer is told on the
+   * transport's thread. gRPC closes a call that has work items it sent still unread only once they
+   * are read, but tells a tracer of the trailers that end it as soon as they arrive, on the
+   * network transport. A connection lost without trailers is told only by the close.
    *
    * <p>A tracer is told of one attempt of the call. gRPC closes an attempt the sidecar did not take
    * and goes on with a new one, made after the first has closed, so a new attempt clears the flag.
@@ -606,6 +617,11 @@ public final class DurableTaskGrpcWorker implements AutoCloseable {
       public ClientStreamTracer newClientStreamTracer(ClientStreamTracer.StreamInfo info, Metadata headers) {
         callEnded.set(false);
         return new ClientStreamTracer() {
+          @Override
+          public void inboundTrailers(Metadata trailers) {
+            callEnded.set(true);
+          }
+
           @Override
           public void streamClosed(Status status) {
             callEnded.set(true);

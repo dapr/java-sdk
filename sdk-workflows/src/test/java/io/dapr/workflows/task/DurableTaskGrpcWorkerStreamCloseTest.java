@@ -24,16 +24,20 @@ import io.grpc.ClientCall;
 import io.grpc.ClientInterceptor;
 import io.grpc.ClientStreamTracer;
 import io.grpc.ManagedChannel;
+import io.grpc.ManagedChannelBuilder;
 import io.grpc.Metadata;
 import io.grpc.MethodDescriptor;
 import io.grpc.Server;
 import io.grpc.Status;
 import io.grpc.inprocess.InProcessChannelBuilder;
 import io.grpc.inprocess.InProcessServerBuilder;
+import io.grpc.netty.NettyServerBuilder;
 import io.grpc.stub.ServerCallStreamObserver;
 import io.grpc.stub.StreamObserver;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.List;
 import java.util.concurrent.AbstractExecutorService;
@@ -42,6 +46,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
@@ -82,6 +87,8 @@ class DurableTaskGrpcWorkerStreamCloseTest {
   private volatile boolean restoreInterrupt = true;
   /** Added to the worker's channel when set. */
   private volatile ClientInterceptor channelInterceptor;
+  /** Whether the sidecar is reached over a socket, through gRPC's network transport. */
+  private volatile boolean overTheNetwork;
 
   @AfterEach
   void tearDown() throws Exception {
@@ -138,13 +145,23 @@ class DurableTaskGrpcWorkerStreamCloseTest {
           }
         };
 
-    String serverName = InProcessServerBuilder.generateName();
-    server = InProcessServerBuilder.forName(serverName).directExecutor().addService(sidecar).build().start();
-    InProcessChannelBuilder channelBuilder = InProcessChannelBuilder.forName(serverName).directExecutor();
-    if (channelInterceptor != null) {
-      channelBuilder.intercept(channelInterceptor);
+    if (overTheNetwork) {
+      server = NettyServerBuilder.forPort(0).addService(sidecar).build().start();
+      ManagedChannelBuilder<?> channelBuilder =
+          ManagedChannelBuilder.forAddress("localhost", server.getPort()).usePlaintext();
+      if (channelInterceptor != null) {
+        channelBuilder.intercept(channelInterceptor);
+      }
+      channel = channelBuilder.build();
+    } else {
+      String serverName = InProcessServerBuilder.generateName();
+      server = InProcessServerBuilder.forName(serverName).directExecutor().addService(sidecar).build().start();
+      InProcessChannelBuilder channelBuilder = InProcessChannelBuilder.forName(serverName).directExecutor();
+      if (channelInterceptor != null) {
+        channelBuilder.intercept(channelInterceptor);
+      }
+      channel = channelBuilder.build();
     }
-    channel = channelBuilder.build();
     DurableTaskGrpcWorkerBuilder builder = new DurableTaskGrpcWorkerBuilder().grpcChannel(channel);
     if (executor != null) {
       builder.withExecutorService(executor);
@@ -503,6 +520,109 @@ class DurableTaskGrpcWorkerStreamCloseTest {
       assertTrue(reports.isEmpty(), "the cancelled work reports nothing");
     } finally {
       bounded.shutdownNow();
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void waitForRoomEndsWhenTheSidecarEndsTheStreamWithWorkItemsStillUnread(boolean cleanly) throws Exception {
+    // As above, over a socket, and with work items the worker has not read yet when the sidecar
+    // ends the stream. gRPC passes the end to the call only once those are read, and the worker
+    // reads none while it waits. The running activity ends only when it is stopped, so the
+    // executor never makes room: the worker must see the end some other way.
+    overTheNetwork = true;
+    ThreadPoolExecutor bounded = new ThreadPoolExecutor(
+        1, 1, 0, TimeUnit.MILLISECONDS, new ArrayBlockingQueue<>(1));
+    CountDownLatch waitingForRoom = new CountDownLatch(1);
+    ExecutorService full = gatedExecutor(bounded, submission -> {
+      // The third submission is rejected; the fourth is the worker trying it again.
+      if (submission == 4) {
+        waitingForRoom.countDown();
+      }
+    });
+    try {
+      startWorker(full, 20);
+      assertTrue(waitingForRoom.await(10, TimeUnit.SECONDS), "the worker should be waiting for room");
+
+      if (cleanly) {
+        firstStream.get().onCompleted();
+      } else {
+        firstStream.get().onError(Status.UNAVAILABLE.withDescription("sidecar is gone").asRuntimeException());
+      }
+
+      assertTrue(activityInterrupted.await(10, TimeUnit.SECONDS),
+          "the worker stops waiting and cancels the work of the ended stream");
+      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+      while (streams.get() < 2 && System.nanoTime() < deadline) {
+        Thread.sleep(20);
+      }
+      assertEquals(2, streams.get(), "the worker reconnects");
+      assertTrue(reports.isEmpty(), "the work of the ended stream reports nothing");
+    } finally {
+      bounded.shutdownNow();
+    }
+  }
+
+  @Test
+  void workOfAStreamTheWorkerEndsAfterAnUnexpectedFailureReportsNothing() throws Exception {
+    // The executor fails the second work item with something other than a rejection. The worker
+    // then ends the stream, and the sidecar runs its work again. The first activity finishes just
+    // as the stream ends, before the loop has cancelled the stream's work: it must not report.
+    CountDownLatch firstWorkDone = new CountDownLatch(1);
+    ThreadPoolExecutor delegate = new ThreadPoolExecutor(
+        2, 2, 0, TimeUnit.MILLISECONDS, new LinkedBlockingQueue<>()) {
+      @Override
+      protected void afterExecute(Runnable work, Throwable failure) {
+        firstWorkDone.countDown();
+      }
+    };
+    ExecutorService failsTheSecond = gatedExecutor(delegate, submission -> {
+      if (submission == 2) {
+        throw new IllegalStateException("the executor broke");
+      }
+    });
+    // The worker logs the failure after it has ended the stream and before it cleans up: the
+    // first activity finishes there.
+    AtomicBoolean finishedThere = new AtomicBoolean();
+    Handler finishesTheActivity = new Handler() {
+      @Override
+      public void publish(LogRecord logRecord) {
+        String message = logRecord.getMessage();
+        if (message != null && message.startsWith("Unexpected failure handling work items")
+            && finishedThere.compareAndSet(false, true)) {
+          releaseActivity.countDown();
+          try {
+            firstWorkDone.await(10, TimeUnit.SECONDS);
+          } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+          }
+        }
+      }
+
+      @Override
+      public void flush() {
+      }
+
+      @Override
+      public void close() {
+      }
+    };
+    Logger workerLogger = Logger.getLogger(DurableTaskGrpcWorker.class.getPackage().getName());
+    workerLogger.addHandler(finishesTheActivity);
+    try {
+      startWorker(failsTheSecond, 2);
+
+      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+      while (streams.get() < 2 && System.nanoTime() < deadline) {
+        Thread.sleep(20);
+      }
+      assertEquals(2, streams.get(), "the worker reconnects");
+      assertTrue(finishedThere.get(), "the first activity should have finished as the stream ended");
+      assertEquals(0, firstWorkDone.getCount(), "the first activity's run should have ended");
+      assertTrue(reports.isEmpty(), "the work of the stream the worker ended reports nothing");
+    } finally {
+      workerLogger.removeHandler(finishesTheActivity);
+      delegate.shutdownNow();
     }
   }
 
