@@ -19,8 +19,12 @@ import io.dapr.examples.OpenTelemetryConfig;
 import io.opentelemetry.api.trace.Span;
 import io.opentelemetry.api.trace.SpanKind;
 import io.opentelemetry.api.trace.Tracer;
-import io.opentelemetry.context.Scope;
+import io.opentelemetry.context.Context;
 import io.opentelemetry.sdk.OpenTelemetrySdk;
+import reactor.core.publisher.Flux;
+import reactor.core.publisher.Mono;
+
+import java.time.Duration;
 
 import static io.dapr.examples.OpenTelemetryConfig.getReactorContext;
 
@@ -53,35 +57,41 @@ public class PublisherWithTracing {
   public static void main(String[] args) throws Exception {
     OpenTelemetrySdk openTelemetrySdk = OpenTelemetryConfig.createOpenTelemetry();
     Tracer tracer = openTelemetrySdk.getTracer(PublisherWithTracing.class.getCanonicalName());
-    Span span = tracer.spanBuilder("Publisher's Main").setSpanKind(SpanKind.CLIENT).startSpan();
 
     try (DaprClient client = new DaprClientBuilder().build()) {
-      try (Scope scope = span.makeCurrent()) {
-        for (int i = 0; i < NUM_MESSAGES; i++) {
-          String message = String.format("This is message #%d", i);
+      // Mono.using() ties the parent span to the reactive pipeline: the span starts when the
+      // pipeline is subscribed to and ends when it completes or fails, without blocking per message.
+      Mono.using(
+          () -> tracer.spanBuilder("Publisher's Main").setSpanKind(SpanKind.CLIENT).startSpan(),
+          span -> publishMessages(client, span),
+          Span::end)
+          // Only the entry point waits, so the program does not exit before publishing finishes.
+          .block();
 
-          // Publishing messages, notice the use of subscriberContext() for tracing.
-          client.publishEvent(
-              PUBSUB_NAME,
-              TOPIC_NAME,
-              message).contextWrite(getReactorContext()).block();
-
-          System.out.println("Published message: " + message);
-
-          try {
-            Thread.sleep((long) (1000 * Math.random()));
-          } catch (InterruptedException e) {
-            e.printStackTrace();
-            Thread.currentThread().interrupt();
-
-            return;
-          }
-        }
-      }
-
-      span.end();
       openTelemetrySdk.getSdkTracerProvider().shutdown();
       System.out.println("Done.");
     }
+  }
+
+  /**
+   * Publishes the messages one after another, as children of the given span.
+   *
+   * @param client Dapr client used to publish.
+   * @param parentSpan Span that becomes the parent of the spans created by Dapr.
+   * @return A Mono that completes after the last message is published.
+   */
+  private static Mono<Void> publishMessages(DaprClient client, Span parentSpan) {
+    // Reactor pipelines can switch threads, so the parent span is passed explicitly through
+    // the OpenTelemetry context instead of relying on Span.makeCurrent().
+    Context tracingContext = Context.current().with(parentSpan);
+
+    return Flux.range(0, NUM_MESSAGES)
+        .map(i -> String.format("This is message #%d", i))
+        .concatMap(message -> client.publishEvent(PUBSUB_NAME, TOPIC_NAME, message)
+            // Propagates the tracing headers to Dapr through the Reactor context.
+            .contextWrite(getReactorContext(tracingContext))
+            .doOnSuccess(ignored -> System.out.println("Published message: " + message))
+            .then(Mono.delay(Duration.ofMillis((long) (1000 * Math.random())))))
+        .then();
   }
 }
