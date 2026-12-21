@@ -57,6 +57,7 @@
     <nexus-staging-maven-plugin.version>1.7.0</nexus-staging-maven-plugin.version>
     <assertj.version>3.27.7</assertj.version>
     <opentelemetry.version>1.67.0</opentelemetry.version>
+    <opentelemetry-exporter-zipkin.version>1.64.0</opentelemetry-exporter-zipkin.version>
     <wiremock.version>3.9.1</wiremock.version>
     <jakarta.annotation.version>2.1.1</jakarta.annotation.version>
     <javax.annotation.version>1.3.2</javax.annotation.version>
@@ -155,7 +156,7 @@
       <dependency>
         <groupId>io.opentelemetry</groupId>
         <artifactId>opentelemetry-exporter-zipkin</artifactId>
-        <version>1.64.0</version>
+        <version>${opentelemetry-exporter-zipkin.version}</version>
       </dependency>
       <dependency>
         <groupId>tools.jackson</groupId>
@@ -798,6 +799,7 @@
         <jackson3.version>${env.SPRING_BOOT_MANAGED_JACKSON3_VERSION}</jackson3.version>
         <netty.version>${env.SPRING_BOOT_MANAGED_NETTY_VERSION}</netty.version>
         <opentelemetry.version>${env.SPRING_BOOT_MANAGED_OPENTELEMETRY_VERSION}</opentelemetry.version>
+        <opentelemetry-exporter-zipkin.version>${env.SPRING_BOOT_MANAGED_OPENTELEMETRY_ZIPKIN_VERSION}</opentelemetry-exporter-zipkin.version>
       </properties>
     </profile>
     <profile>
