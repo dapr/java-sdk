@@ -22,8 +22,11 @@ import reactor.core.publisher.Mono;
 import reactor.test.StepVerifier;
 
 import java.util.List;
+import java.time.Duration;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -32,6 +35,7 @@ import java.util.function.Supplier;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class RetryPolicyTest {
@@ -255,6 +259,126 @@ public class RetryPolicyTest {
 
     CompletionException e = assertThrows(CompletionException.class, result::join);
     assertSame(exception, e.getCause());
+  }
+
+  @Test
+  public void futureActionThrowsRetryableError() {
+    AtomicInteger callCounter = new AtomicInteger();
+    RetryPolicy policy = new RetryPolicy(1);
+
+    CompletableFuture<String> result = policy.apply(() -> {
+      if (callCounter.incrementAndGet() == 1) {
+        throw RETRYABLE_EXCEPTION;
+      }
+      return CompletableFuture.completedFuture(SUCCESS_MESSAGE);
+    });
+
+    assertEquals(SUCCESS_MESSAGE, result.join());
+    assertEquals(2, callCounter.get());
+  }
+
+  @Test
+  public void futureWaitingForRetryFailsWithItsErrorOnClose() throws Exception {
+    CountDownLatch thirdAttempt = new CountDownLatch(3);
+    RetryPolicy policy = new RetryPolicy(3);
+    CompletableFuture<String> result = policy.apply(() -> {
+      thirdAttempt.countDown();
+      return CompletableFuture.failedFuture(RETRYABLE_EXCEPTION);
+    });
+    assertTrue(thirdAttempt.await(10, TimeUnit.SECONDS));
+
+    policy.close();
+
+    // The third retry waits at least 1000 ms.
+    assertSame(RETRYABLE_EXCEPTION, result.handle((value, e) -> e).get(900, TimeUnit.MILLISECONDS));
+  }
+
+  @Test
+  public void futureCallbackThatBlocksDoesNotBlockClose() {
+    CountDownLatch release = new CountDownLatch(1);
+    RetryPolicy policy = new RetryPolicy(3);
+    CompletableFuture<String> result = policy.apply(() -> CompletableFuture.failedFuture(RETRYABLE_EXCEPTION));
+    result.whenComplete((value, error) -> {
+      try {
+        release.await(10, TimeUnit.SECONDS);
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+      }
+    });
+
+    try {
+      assertTimeoutPreemptively(Duration.ofSeconds(5), policy::close);
+    } finally {
+      release.countDown();
+    }
+  }
+
+  @Test
+  public void futureInProgressFailsWithoutBackoffAfterClose() {
+    CompletableFuture<String> attempt = new CompletableFuture<>();
+    RetryPolicy policy = new RetryPolicy(3);
+    CompletableFuture<String> result = policy.apply(() -> attempt);
+
+    policy.close();
+    attempt.completeExceptionally(RETRYABLE_EXCEPTION);
+
+    assertTrue(result.isDone());
+    CompletionException e = assertThrows(CompletionException.class, result::join);
+    assertSame(RETRYABLE_EXCEPTION, e.getCause());
+  }
+
+  @Test
+  public void futureIsNotRetriedAfterClose() throws Exception {
+    AtomicInteger callCounter = new AtomicInteger();
+    RetryPolicy policy = new RetryPolicy(-1);
+    policy.close();
+
+    CompletableFuture<String> result =
+        policy.apply(createFutureErrorAndReturn(callCounter, Integer.MAX_VALUE, RETRYABLE_EXCEPTION));
+
+    assertSame(RETRYABLE_EXCEPTION, result.handle((value, e) -> e).get(5, TimeUnit.SECONDS));
+    assertEquals(1, callCounter.get());
+  }
+
+  @Test
+  public void futureCancelledCancelsTheRetryInProgress() throws Exception {
+    CountDownLatch retryStarted = new CountDownLatch(1);
+    AtomicInteger callCounter = new AtomicInteger();
+    CompletableFuture<String> retry = new CompletableFuture<>();
+    RetryPolicy policy = new RetryPolicy(-1);
+
+    CompletableFuture<String> result = policy.apply(() -> {
+      if (callCounter.incrementAndGet() == 1) {
+        return CompletableFuture.failedFuture(RETRYABLE_EXCEPTION);
+      }
+      retryStarted.countDown();
+      return retry;
+    });
+    assertTrue(retryStarted.await(5, TimeUnit.SECONDS));
+    result.cancel(false);
+
+    assertThrows(CancellationException.class, () -> retry.get(5, TimeUnit.SECONDS));
+    assertEquals(2, callCounter.get());
+  }
+
+  @Test
+  public void futureCompletedWhileAnAttemptStartsCancelsIt() throws Exception {
+    CompletableFuture<CompletableFuture<String>> resultHolder = new CompletableFuture<>();
+    AtomicInteger callCounter = new AtomicInteger();
+    CompletableFuture<String> retry = new CompletableFuture<>();
+    RetryPolicy policy = new RetryPolicy(-1);
+
+    CompletableFuture<String> result = policy.apply(() -> {
+      if (callCounter.incrementAndGet() == 1) {
+        return CompletableFuture.failedFuture(RETRYABLE_EXCEPTION);
+      }
+      resultHolder.join().complete("other");
+      return retry;
+    });
+    resultHolder.complete(result);
+
+    assertEquals("other", result.get(5, TimeUnit.SECONDS));
+    assertThrows(CancellationException.class, () -> retry.get(5, TimeUnit.SECONDS));
   }
 
   private static Supplier<CompletableFuture<String>> createFutureErrorAndReturn(

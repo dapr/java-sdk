@@ -222,14 +222,14 @@ class Tracestate {
     }
   }
 
-  // Key is opaque string up to 256 characters printable. It MUST begin with a lowercase letter, and
-  // can only contain lowercase letters a-z, digits 0-9, underscores _, dashes -, asterisks *, and
-  // forward slashes /.
+  // Key is opaque string up to 256 characters printable. It MUST begin with a lowercase letter
+  // or a digit, and can only contain lowercase letters a-z, digits 0-9, underscores _, dashes -,
+  // asterisks *, forward slashes / and at signs @ (used by multi-tenant keys, as in tenant@vendor).
   static boolean validateKey(String key) {
     if (key.length() > KEY_MAX_SIZE
         || key.isEmpty()
-        || key.charAt(0) < 'a'
-        || key.charAt(0) > 'z') {
+        || !((key.charAt(0) >= 'a' && key.charAt(0) <= 'z')
+            || (key.charAt(0) >= '0' && key.charAt(0) <= '9'))) {
       return false;
     }
     for (int i = 1; i < key.length(); i++) {
@@ -239,7 +239,8 @@ class Tracestate {
           && c != '_'
           && c != '-'
           && c != '*'
-          && c != '/') {
+          && c != '/'
+          && c != '@') {
         return false;
       }
     }

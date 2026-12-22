@@ -111,6 +111,11 @@ null,
         "00-0af7651916cd43dd8448eb211c80319c-b9c7c989f97918e1-01",
         "INVALID",
         false
+      ),
+      Arguments.of(
+        "00-0af7651916cd43dd8448eb211c80319c-b9c7c989f97918e1-01",
+        "tenant@vendor=value,1tenant@vendor=value",
+        true
       )
     );
   }

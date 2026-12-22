@@ -20,6 +20,8 @@ import io.dapr.internal.opentelemetry.OpenTelemetryContext;
 import io.dapr.internal.resiliency.RetryPolicy;
 import io.dapr.v1.DaprGrpc;
 import io.grpc.Metadata;
+import io.grpc.stub.ClientCallStreamObserver;
+import io.grpc.stub.ClientResponseObserver;
 import io.grpc.stub.StreamObserver;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.FluxSink;
@@ -101,11 +103,19 @@ final class DaprGrpcCalls {
   }
 
   /**
+   * Stops retrying the calls made with {@link #createFuture}. Those that wait for a retry fail at once.
+   * Attempts in progress are left to finish.
+   */
+  void close() {
+    this.retryPolicy.close();
+  }
+
+  /**
    * Runs a unary gRPC call and returns its response as a future.
    *
    * <p>The W3C trace context and baggage of the current OpenTelemetry context are read once, on the
    * calling thread, and sent with every attempt. Completing or cancelling the returned future stops
-   * any pending retry.
+   * any pending retry and cancels the active gRPC call.
    *
    * @param call Starts the call on the intercepted stub, reporting to the given observer.
    * @param mapper Converts the response into the result.
@@ -145,10 +155,22 @@ final class DaprGrpcCalls {
   }
 
   private <T> StreamObserver<T> createStreamObserver(CompletableFuture<T> future) {
-    return new StreamObserver<T>() {
+    return new ClientResponseObserver<Object, T>() {
+      private T response;
+
+      @Override
+      public void beforeStart(ClientCallStreamObserver<Object> call) {
+        future.whenComplete((value, error) -> {
+          if (future.isCancelled()) {
+            call.cancel("The future of the call was completed or cancelled.", null);
+          }
+        });
+      }
+
       @Override
       public void onNext(T value) {
-        future.complete(value);
+        // The call can still fail after sending its response, so the future waits for the final status.
+        this.response = value;
       }
 
       @Override
@@ -159,7 +181,7 @@ final class DaprGrpcCalls {
 
       @Override
       public void onCompleted() {
-        future.complete(null);
+        future.complete(this.response);
       }
     };
   }

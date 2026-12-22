@@ -37,6 +37,11 @@ import java.util.concurrent.CompletableFuture;
  * when the client rejects an argument, such as an empty store name. The client does not check every argument:
  * a null request, list or key can also give a {@link io.dapr.exceptions.DaprException}.
  *
+ * <p>Cancelling or completing the returned future stops its retries and cancels the gRPC call in progress.
+ *
+ * <p>After {@link #close()}, calls in progress can still finish but are not retried, calls that wait for a
+ * retry fail with their last error, and new calls fail.
+ *
  * <p>When {@code opentelemetry-api} is on the classpath, each call sends the W3C trace context and baggage
  * of the OpenTelemetry context that is current on the calling thread.
  *

@@ -22,10 +22,13 @@ import reactor.core.publisher.Mono;
 import reactor.util.retry.Retry;
 
 import java.time.Duration;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 
 /**
@@ -40,6 +43,11 @@ public final class RetryPolicy {
   private final int maxRetries;
 
   private final Retry retrySpec;
+
+  /** Fails, with its last error, each future that waits for its next retry. */
+  private final Set<Runnable> waitingRetries = ConcurrentHashMap.newKeySet();
+
+  private volatile boolean closed;
 
   public RetryPolicy() {
     this(null);
@@ -86,7 +94,8 @@ public final class RetryPolicy {
    * <p>Retries the same errors as the Reactor variants, with the same backoff: none when retries are
    * unlimited, otherwise exponential from 500 ms up to 5 s with jitter.
    *
-   * <p>Completing or cancelling the returned future stops any pending retry.
+   * <p>Completing or cancelling the returned future stops any pending retry and cancels the future of the
+   * attempt in progress.
    *
    * @param action Starts one attempt of the action.
    * @param <T> Type expected for the action's response
@@ -94,11 +103,32 @@ public final class RetryPolicy {
    */
   public <T> CompletableFuture<T> apply(Supplier<CompletableFuture<T>> action) {
     CompletableFuture<T> result = new CompletableFuture<>();
-    attempt(action, 0, result);
+    AtomicReference<CompletableFuture<T>> current = new AtomicReference<>();
+    result.whenComplete((value, error) -> {
+      CompletableFuture<T> future = current.get();
+      if (future != null) {
+        future.cancel(false);
+      }
+    });
+    attempt(action, 0, current, result);
     return result;
   }
 
-  private <T> void attempt(Supplier<CompletableFuture<T>> action, int retry, CompletableFuture<T> result) {
+  /**
+   * Stops retrying the actions that return a future. The futures that wait for a retry fail at once with
+   * their last error. Attempts in progress are left to finish. The Reactor variants are not affected.
+   */
+  public void close() {
+    this.closed = true;
+    // On another thread, because completing a future runs its callbacks and one that blocks would block close().
+    this.waitingRetries.forEach(CompletableFuture::runAsync);
+  }
+
+  private <T> void attempt(
+      Supplier<CompletableFuture<T>> action,
+      int retry,
+      AtomicReference<CompletableFuture<T>> current,
+      CompletableFuture<T> result) {
     if (result.isDone()) {
       return;
     }
@@ -107,7 +137,13 @@ public final class RetryPolicy {
     try {
       future = action.get();
     } catch (Throwable e) {
-      result.completeExceptionally(e);
+      future = CompletableFuture.failedFuture(e);
+    }
+
+    current.set(future);
+    if (result.isDone()) {
+      // The result was completed while the attempt was starting, so its callback may have missed this future.
+      future.cancel(false);
       return;
     }
 
@@ -125,8 +161,23 @@ public final class RetryPolicy {
         return;
       }
 
-      CompletableFuture.delayedExecutor(backoffMillis(retry), TimeUnit.MILLISECONDS)
-          .execute(() -> attempt(action, retry + 1, result));
+      Runnable giveUp = () -> result.completeExceptionally(cause);
+      waitingRetries.add(giveUp);
+      if (closed) {
+        // Checked after adding, so that a concurrent close() cannot miss this retry.
+        waitingRetries.remove(giveUp);
+        giveUp.run();
+        return;
+      }
+
+      CompletableFuture.delayedExecutor(backoffMillis(retry), TimeUnit.MILLISECONDS).execute(() -> {
+        waitingRetries.remove(giveUp);
+        if (closed) {
+          giveUp.run();
+          return;
+        }
+        attempt(action, retry + 1, current, result);
+      });
     });
   }
 

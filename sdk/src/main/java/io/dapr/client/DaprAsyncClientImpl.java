@@ -47,6 +47,8 @@ class DaprAsyncClientImpl implements DaprAsyncClient {
 
   private final GrpcChannelFacade channel;
 
+  private final DaprGrpcCalls grpcCalls;
+
   private final DaprObjectSerializer stateSerializer;
 
   private final DaprStateClient stateClient;
@@ -61,7 +63,7 @@ class DaprAsyncClientImpl implements DaprAsyncClient {
       String daprApiToken) {
     this.channel = channel;
     this.stateSerializer = stateSerializer;
-    DaprGrpcCalls grpcCalls = new DaprGrpcCalls(
+    this.grpcCalls = new DaprGrpcCalls(
         asyncStub,
         new DaprClientGrpcInterceptors(
             daprApiToken,
@@ -246,6 +248,8 @@ class DaprAsyncClientImpl implements DaprAsyncClient {
 
   @Override
   public void close() throws Exception {
+    // Before the channel, so that calls stop retrying when it shuts down.
+    grpcCalls.close();
     DaprException.wrap(() -> {
       if (channel != null) {
         channel.close();
