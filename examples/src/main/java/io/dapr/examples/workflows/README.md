@@ -618,6 +618,27 @@ dapr stop --app-id detachedworkflowworker
 
 <!-- END_STEP -->
 
+### Priority (documentation only)
+
+When the runtime has more workflow work waiting than free slots, work at a higher priority level runs first. The levels of `PriorityLevel` are, from the highest, `CRITICAL`, `HIGH`, `NORMAL`, `LOW` and `BACKGROUND`. Set one when starting a workflow, and on each activity, child workflow or detached workflow call:
+
+```java
+client.scheduleNewWorkflow(OrderWorkflow.class.getName(), new NewWorkflowOptions()
+    .setInput(order)
+    .setPriority(PriorityLevel.HIGH));
+```
+
+```java
+ctx.callActivity(ChargeCard.class.getName(), order,
+    WorkflowTaskOptions.withPriority(PriorityLevel.CRITICAL), Void.class).await();
+ctx.callChildWorkflow(ShipOrder.class.getName(), order, null,
+    WorkflowTaskOptions.builder().appID("shipping").priority(PriorityLevel.HIGH).build(), Void.class).await();
+ctx.scheduleNewDetachedWorkflow(AuditOrder.class.getName(), order, null, null,
+    WorkflowTaskOptions.withPriority(PriorityLevel.LOW));
+```
+
+An activity or child workflow called without a level runs at the calling workflow's level. A detached workflow inherits nothing. A `priority` entry in the Dapr Configuration for the workflow or activity name wins over the level set in code, and the fairness weight comes only from that Configuration. Priority needs Dapr 1.20 or later; an older runtime ignores it. The level changes only the order in which waiting work runs, not what a workflow prints, so this section has no runnable steps.
+
 ### Compensation Pattern
 The compensation pattern is used to "undo" or "roll back" previously completed steps if a later step fails. This pattern is particularly useful in scenarios where you need to ensure that all resources are properly cleaned up even if the process fails.
 

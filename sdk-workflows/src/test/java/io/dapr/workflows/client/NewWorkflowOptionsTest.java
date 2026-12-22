@@ -1,5 +1,6 @@
 package io.dapr.workflows.client;
 
+import io.dapr.workflows.PriorityLevel;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
@@ -31,5 +32,12 @@ public class NewWorkflowOptionsTest {
   @Test
   void testEnforceUniqueInstanceIdDefaultsToFalse() {
     Assertions.assertFalse(new NewWorkflowOptions().isEnforceUniqueInstanceId());
+  }
+
+  @Test
+  void testPriority() {
+    Assertions.assertNull(new NewWorkflowOptions().getPriority());
+    Assertions.assertEquals(PriorityLevel.CRITICAL, new NewWorkflowOptions().setPriority(PriorityLevel.CRITICAL)
+        .getPriority());
   }
 }

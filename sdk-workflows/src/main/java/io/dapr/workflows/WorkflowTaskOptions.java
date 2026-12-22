@@ -21,6 +21,7 @@ public class WorkflowTaskOptions {
   private final WorkflowTaskRetryHandler retryHandler;
   private final String appId;
   private final HistoryPropagationScope historyPropagationScope;
+  private final PriorityLevel priority;
 
   public WorkflowTaskOptions(WorkflowTaskRetryPolicy retryPolicy, WorkflowTaskRetryHandler retryHandler) {
     this(retryPolicy, retryHandler, null, null);
@@ -64,10 +65,17 @@ public class WorkflowTaskOptions {
    */
   public WorkflowTaskOptions(WorkflowTaskRetryPolicy retryPolicy, WorkflowTaskRetryHandler retryHandler,
                              String appId, HistoryPropagationScope historyPropagationScope) {
+    this(retryPolicy, retryHandler, appId, historyPropagationScope, null);
+  }
+
+  private WorkflowTaskOptions(WorkflowTaskRetryPolicy retryPolicy, WorkflowTaskRetryHandler retryHandler,
+                              String appId, HistoryPropagationScope historyPropagationScope,
+                              PriorityLevel priority) {
     this.retryPolicy = retryPolicy;
     this.retryHandler = retryHandler;
     this.appId = appId;
     this.historyPropagationScope = historyPropagationScope;
+    this.priority = priority;
   }
 
   public WorkflowTaskOptions(WorkflowTaskRetryPolicy retryPolicy, String appId) {
@@ -115,6 +123,15 @@ public class WorkflowTaskOptions {
         && this.historyPropagationScope != HistoryPropagationScope.NONE;
   }
 
+  /**
+   * Indicates whether a priority level was configured.
+   *
+   * @return true when a priority level is set.
+   */
+  public boolean hasPriority() {
+    return this.priority != null;
+  }
+
   public WorkflowTaskRetryPolicy getRetryPolicy() {
     return retryPolicy;
   }
@@ -129,6 +146,15 @@ public class WorkflowTaskOptions {
 
   public HistoryPropagationScope getHistoryPropagationScope() {
     return historyPropagationScope;
+  }
+
+  /**
+   * Gets the priority level of the call.
+   *
+   * @return the priority level, or null when none was set.
+   */
+  public PriorityLevel getPriority() {
+    return priority;
   }
 
   /**
@@ -211,6 +237,16 @@ public class WorkflowTaskOptions {
   }
 
   /**
+   * Creates a {@link WorkflowTaskOptions} that calls at a priority level. See {@link Builder#priority}.
+   *
+   * @param priority the priority level.
+   * @return a new options instance.
+   */
+  public static WorkflowTaskOptions withPriority(PriorityLevel priority) {
+    return new WorkflowTaskOptions(null, null, null, null, priority);
+  }
+
+  /**
    * Builder for {@link WorkflowTaskOptions}.
    */
   public static final class Builder {
@@ -218,6 +254,7 @@ public class WorkflowTaskOptions {
     private WorkflowTaskRetryHandler retryHandler;
     private String appId;
     private HistoryPropagationScope historyPropagationScope;
+    private PriorityLevel priority;
 
     private Builder() {
     }
@@ -267,12 +304,30 @@ public class WorkflowTaskOptions {
     }
 
     /**
+     * Sets the priority level of the call.
+     *
+     * <p>An activity or child workflow called without a level runs at the calling workflow's level. A detached
+     * workflow scheduled without one inherits nothing: it runs at the level the Dapr Configuration gives it. A
+     * Configuration entry for the called name wins over the level set here.
+     *
+     * <p>Needs a Dapr runtime with per-call priority (Dapr 1.20 or later). An older runtime ignores it.
+     *
+     * @param priority the priority level, or null to leave it unset.
+     * @return this builder.
+     */
+    public Builder priority(PriorityLevel priority) {
+      this.priority = priority;
+      return this;
+    }
+
+    /**
      * Builds the options.
      *
      * @return a new {@link WorkflowTaskOptions}.
      */
     public WorkflowTaskOptions build() {
-      return new WorkflowTaskOptions(this.retryPolicy, this.retryHandler, this.appId, this.historyPropagationScope);
+      return new WorkflowTaskOptions(this.retryPolicy, this.retryHandler, this.appId, this.historyPropagationScope,
+          this.priority);
     }
   }
 }

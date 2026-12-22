@@ -13,6 +13,7 @@
 
 package io.dapr.workflows;
 
+import io.dapr.durabletask.implementation.protobuf.Orchestration;
 import io.dapr.workflows.task.history.HistoryPropagationScope;
 import org.junit.jupiter.api.Test;
 
@@ -170,5 +171,71 @@ class WorkflowTaskOptionsTest {
         WorkflowTaskOptions options = new WorkflowTaskOptions("test-app");
 
         assertNull(options.getHistoryPropagationScope());
+    }
+
+    @Test
+    void testPriorityIsUnsetByDefault() {
+        for (WorkflowTaskOptions options : new WorkflowTaskOptions[] {
+            WorkflowTaskOptions.create(),
+            new WorkflowTaskOptions("test-app"),
+            WorkflowTaskOptions.builder().appID("test-app").build()}) {
+            assertFalse(options.hasPriority());
+            assertNull(options.getPriority());
+        }
+    }
+
+    @Test
+    void testWithPriority() {
+        WorkflowTaskOptions options = WorkflowTaskOptions.withPriority(PriorityLevel.HIGH);
+
+        assertTrue(options.hasPriority());
+        assertEquals(PriorityLevel.HIGH, options.getPriority());
+        assertFalse(options.hasAppID());
+        assertFalse(options.hasRetryPolicy());
+        assertFalse(options.hasRetryHandler());
+        assertFalse(options.hasHistoryPropagationScope());
+    }
+
+    @Test
+    void testBuilderSetsPriorityWithTheOtherOptions() {
+        WorkflowTaskRetryPolicy retryPolicy = new WorkflowTaskRetryPolicy(3, Duration.ofSeconds(1));
+
+        WorkflowTaskOptions options = WorkflowTaskOptions.builder()
+            .retryPolicy(retryPolicy)
+            .appID("test-app")
+            .historyPropagationScope(HistoryPropagationScope.LINEAGE)
+            .priority(PriorityLevel.BACKGROUND)
+            .build();
+
+        assertEquals(PriorityLevel.BACKGROUND, options.getPriority());
+        assertEquals(retryPolicy, options.getRetryPolicy());
+        assertEquals("test-app", options.getAppId());
+        assertEquals(HistoryPropagationScope.LINEAGE, options.getHistoryPropagationScope());
+        assertFalse(WorkflowTaskOptions.builder().priority(null).build().hasPriority());
+    }
+
+    @Test
+    void testPriorityLevelToProto() {
+        assertEquals(Orchestration.PriorityLevel.PRIORITY_LEVEL_BACKGROUND,
+            PriorityLevel.BACKGROUND.toProto().getPriorityLevel());
+        assertEquals(Orchestration.PriorityLevel.PRIORITY_LEVEL_LOW,
+            PriorityLevel.LOW.toProto().getPriorityLevel());
+        assertEquals(Orchestration.PriorityLevel.PRIORITY_LEVEL_NORMAL,
+            PriorityLevel.NORMAL.toProto().getPriorityLevel());
+        assertEquals(Orchestration.PriorityLevel.PRIORITY_LEVEL_HIGH,
+            PriorityLevel.HIGH.toProto().getPriorityLevel());
+        assertEquals(Orchestration.PriorityLevel.PRIORITY_LEVEL_CRITICAL,
+            PriorityLevel.CRITICAL.toProto().getPriorityLevel());
+        for (PriorityLevel level : PriorityLevel.values()) {
+            assertTrue(level.toProto().hasPriorityLevel());
+        }
+    }
+
+    @Test
+    void testPriorityLevelsCompareInPriorityOrder() {
+        assertTrue(PriorityLevel.BACKGROUND.compareTo(PriorityLevel.LOW) < 0);
+        assertTrue(PriorityLevel.LOW.compareTo(PriorityLevel.NORMAL) < 0);
+        assertTrue(PriorityLevel.NORMAL.compareTo(PriorityLevel.HIGH) < 0);
+        assertTrue(PriorityLevel.HIGH.compareTo(PriorityLevel.CRITICAL) < 0);
     }
 }

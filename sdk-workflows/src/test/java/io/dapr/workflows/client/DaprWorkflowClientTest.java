@@ -21,6 +21,7 @@ import io.dapr.durabletask.implementation.protobuf.HistoryEvents.HistoryEvent;
 import io.dapr.durabletask.implementation.protobuf.Orchestration;
 import io.dapr.durabletask.implementation.protobuf.OrchestratorService.ListInstanceIDsResponse;
 import io.dapr.durabletask.implementation.protobuf.WorkflowScheduleOuterClass;
+import io.dapr.workflows.PriorityLevel;
 import io.dapr.workflows.Workflow;
 import io.dapr.workflows.WorkflowContext;
 import io.dapr.workflows.WorkflowStub;
@@ -746,6 +747,22 @@ public class DaprWorkflowClientTest {
     Orchestration.WorkflowOrdering ordering = captor.getValue().getOrdering();
     assertEquals("customer-orders", ordering.getKey());
     assertEquals(Orchestration.OrderingFailurePolicy.ORDERING_FAILURE_POLICY_BLOCK, ordering.getOnPredecessorFailure());
+  }
+
+  @Test
+  public void scheduleNewWorkflowWithPriorityOption() {
+    client.scheduleNewWorkflow(TestWorkflow.class, new NewWorkflowOptions().setPriority(PriorityLevel.HIGH));
+    client.scheduleNewWorkflow(TestWorkflow.class, new NewWorkflowOptions());
+
+    ArgumentCaptor<NewOrchestrationInstanceOptions> captor = ArgumentCaptor.forClass(
+        NewOrchestrationInstanceOptions.class
+    );
+    verify(mockInnerClient, times(2))
+        .scheduleNewOrchestrationInstance(eq(TestWorkflow.class.getCanonicalName()), captor.capture());
+
+    assertEquals(Orchestration.PriorityLevel.PRIORITY_LEVEL_HIGH,
+        captor.getAllValues().get(0).getPriority().getPriorityLevel());
+    assertNull(captor.getAllValues().get(1).getPriority());
   }
 
   @Test

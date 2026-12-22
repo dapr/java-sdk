@@ -28,6 +28,7 @@ public final class NewOrchestrationInstanceOptions {
   private Instant startTime;
   private String appID; // Target app ID for cross-app workflow routing
   private Orchestration.WorkflowOrdering ordering;
+  private Orchestration.Priority priority;
   private boolean enforceUniqueInstanceId;
 
   /**
@@ -108,6 +109,17 @@ public final class NewOrchestrationInstanceOptions {
   }
 
   /**
+   * Sets the priority of the new orchestration.
+   *
+   * @param priority the priority, or null to leave it unset
+   * @return this {@link NewOrchestrationInstanceOptions} object
+   */
+  public NewOrchestrationInstanceOptions setPriority(Orchestration.Priority priority) {
+    this.priority = priority;
+    return this;
+  }
+
+  /**
    * Sets whether the instance ID of the new orchestration must be unique.
    * When enabled, scheduling fails with an {@code ALREADY_EXISTS} gRPC status if an orchestration
    * instance with the same ID already exists, regardless of whether that instance is still running
@@ -173,6 +185,15 @@ public final class NewOrchestrationInstanceOptions {
    */
   public Orchestration.WorkflowOrdering getOrdering() {
     return this.ordering;
+  }
+
+  /**
+   * Gets the priority of the new orchestration.
+   *
+   * @return the priority, or null when none was set
+   */
+  public Orchestration.Priority getPriority() {
+    return this.priority;
   }
 
   /**
