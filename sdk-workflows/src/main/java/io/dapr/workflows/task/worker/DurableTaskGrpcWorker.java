@@ -55,6 +55,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -372,8 +373,9 @@ public final class DurableTaskGrpcWorker implements AutoCloseable {
           logger.log(Level.WARNING,
               String.format("Unexpected failure connecting to %s", this.getSidecarAddress()), e);
         }
-      } catch (Exception e) {
-        // Anything else, such as an executor that has been shut down rejecting a work item. The
+      } catch (Throwable e) {
+        // Anything else, such as an executor that has been shut down rejecting a work item, or an
+        // Error such as an executor that cannot start a thread at the process's thread limit. The
         // stream is closed by now, so the sidecar runs its work again. Only a shutdown ends this
         // loop: a worker whose thread has ended serves no workflow again. An executor its owner
         // shut down is one: it will never take a task again. The stream's work is cancelled first.
@@ -500,6 +502,38 @@ public final class DurableTaskGrpcWorker implements AutoCloseable {
    * {@code streamWork} a way to cancel it for as long as it has not ended.
    */
   private void submitTracked(Runnable runner, Set<Runnable> streamWork, BooleanSupplier isStreamGone) {
+    // Whoever claims the work item first, its run, its cancellation or a failure to submit it, gives
+    // back its place in the in-flight count. A work item claimed before it starts never runs.
+    AtomicBoolean claimed = new AtomicBoolean();
+    AtomicReference<Future<?>> workRef = new AtomicReference<>();
+    Runnable cancel = () -> {
+      if (claimed.compareAndSet(false, true)) {
+        this.finishTracked();
+      }
+      workRef.get().cancel(true);
+    };
+    // Cancelled as itself, not through what the executor returns for it: an executor that fails
+    // after it queued or even started the task returns nothing.
+    FutureTask<Void> work = new FutureTask<>(() -> {
+      if (!claimed.compareAndSet(false, true)) {
+        return;
+      }
+      try {
+        runner.run();
+      } finally {
+        this.finishTracked();
+        streamWork.remove(cancel);
+      }
+    }, null);
+    workRef.set(work);
+    Runnable task = () -> {
+      work.run();
+      // The cancel interrupts the thread that runs the work. Not every executor clears the flag
+      // before its next task on that thread: a ForkJoinPool does not.
+      if (work.isCancelled()) {
+        Thread.interrupted();
+      }
+    };
     synchronized (this.inFlightLock) {
       // close() sets isNormalShutdown before it drains, so a work item that arrives after the
       // drain started is dropped here instead of running against a channel about to close. It
@@ -511,46 +545,24 @@ public final class DurableTaskGrpcWorker implements AutoCloseable {
       this.inFlight++;
     }
     try {
-      // Whoever claims the work item first, its run or its cancellation, gives back its place in
-      // the in-flight count. A work item cancelled before it starts never runs, so its run cannot.
-      AtomicBoolean claimed = new AtomicBoolean();
-      AtomicBoolean finished = new AtomicBoolean();
-      AtomicReference<Runnable> cancelRef = new AtomicReference<>();
-      Future<?> work = this.submitWhenThereIsRoom(() -> {
-        if (!claimed.compareAndSet(false, true)) {
-          return;
-        }
-        try {
-          runner.run();
-        } finally {
-          this.finishTracked();
-          finished.set(true);
-          Runnable cancel = cancelRef.get();
-          if (cancel != null) {
-            streamWork.remove(cancel);
-          }
-        }
-      }, isStreamGone);
-      if (work == null) {
-        logger.log(Level.FINE, "Dropped a work item: its stream has ended or the worker is closing, "
-            + "so the sidecar runs it again.");
-        this.finishTracked();
-        return;
-      }
-      Runnable cancel = () -> {
+      // Added before the submit: whatever fails after it, the loop's cleanup can stop the work.
+      streamWork.add(cancel);
+      if (this.submitWhenThereIsRoom(task, isStreamGone) == null) {
+        streamWork.remove(cancel);
         if (claimed.compareAndSet(false, true)) {
           this.finishTracked();
         }
-        work.cancel(true);
-      };
-      cancelRef.set(cancel);
-      streamWork.add(cancel);
-      // The work may have ended before its entry was added, and so not have removed it.
-      if (finished.get() || work.isDone()) {
-        streamWork.remove(cancel);
+        logger.log(Level.FINE, "Dropped a work item: its stream has ended or the worker is closing, "
+            + "so the sidecar runs it again.");
       }
-    } catch (RuntimeException e) {
-      this.finishTracked();
+    } catch (Throwable e) {
+      // An executor can fail after it queued the task, as a ThreadPoolExecutor does that cannot
+      // start a thread for it, or even after it started it. Claimed here, the task does nothing if
+      // it runs later. Unless the worker is stopping, the loop then ends the stream and cancels its
+      // work, this task too if it has started, and the sidecar runs the work item again.
+      if (claimed.compareAndSet(false, true)) {
+        this.finishTracked();
+      }
       throw e;
     }
   }

@@ -78,6 +78,7 @@ class DurableTaskGrpcWorkerStreamCloseTest {
   private final CountDownLatch activityInterrupted = new CountDownLatch(1);
   private final CountDownLatch releaseActivity = new CountDownLatch(1);
   private final CountDownLatch reported = new CountDownLatch(1);
+  private final AtomicInteger activityRuns = new AtomicInteger();
   private final List<OrchestratorService.ActivityResponse> reports = new CopyOnWriteArrayList<>();
   private final AtomicReference<StreamObserver<OrchestratorService.WorkItem>> firstStream = new AtomicReference<>();
   private final AtomicInteger streams = new AtomicInteger();
@@ -176,6 +177,7 @@ class DurableTaskGrpcWorkerStreamCloseTest {
           @Override
           public TaskActivity create() {
             return ctx -> {
+              activityRuns.incrementAndGet();
               activityStarted.countDown();
               try {
                 releaseActivity.await();
@@ -319,6 +321,34 @@ class DurableTaskGrpcWorkerStreamCloseTest {
         "stopping the worker lets the work in flight finish");
     releaseActivity.countDown();
     assertTrue(reported.await(10, TimeUnit.SECONDS), "the finished activity reports its result");
+  }
+
+  @Test
+  void cancelledWorkLeavesNoInterruptOnItsThread() throws Exception {
+    // Cancelling the work of a lost stream interrupts the thread that runs it. An executor that
+    // does not clear the flag between tasks, as a ForkJoinPool does not, would pass it on to the
+    // next task on that thread, which would then fail at its first wait.
+    AtomicReference<Boolean> leftInterrupted = new AtomicReference<>();
+    CountDownLatch ran = new CountDownLatch(1);
+    ThreadPoolExecutor executor = new ThreadPoolExecutor(
+        1, 1, 0, TimeUnit.MILLISECONDS, new LinkedBlockingQueue<>()) {
+      @Override
+      protected void afterExecute(Runnable work, Throwable failure) {
+        leftInterrupted.set(Thread.currentThread().isInterrupted());
+        ran.countDown();
+      }
+    };
+    try {
+      startWorker(executor, 1);
+      assertTrue(activityStarted.await(10, TimeUnit.SECONDS), "the activity should have started");
+
+      firstStream.get().onError(Status.UNAVAILABLE.withDescription("sidecar is gone").asRuntimeException());
+      assertTrue(activityInterrupted.await(10, TimeUnit.SECONDS), "the running activity is cancelled");
+      assertTrue(ran.await(10, TimeUnit.SECONDS), "the cancelled run should have ended");
+      assertFalse(leftInterrupted.get(), "the cancelled run left its thread interrupted");
+    } finally {
+      executor.shutdownNow();
+    }
   }
 
   @Test
@@ -622,6 +652,188 @@ class DurableTaskGrpcWorkerStreamCloseTest {
       assertTrue(reports.isEmpty(), "the work of the stream the worker ended reports nothing");
     } finally {
       workerLogger.removeHandler(finishesTheActivity);
+      delegate.shutdownNow();
+    }
+  }
+
+  @Test
+  void workerReconnectsAfterItsExecutorThrowsAnError() throws Exception {
+    // A process at its thread limit, such as a container's pids limit: the executor cannot start a
+    // thread for the work item. The worker must not end for it, or it serves no workflow again.
+    ExecutorService delegate = Executors.newCachedThreadPool();
+    ExecutorService failsTheFirst = gatedExecutor(delegate, submission -> {
+      if (submission == 1) {
+        throw new OutOfMemoryError("unable to create native thread");
+      }
+    });
+    try {
+      redeliver = true;
+      releaseActivity.countDown();
+      startWorker(failsTheFirst, 1);
+
+      assertTrue(reported.await(20, TimeUnit.SECONDS), "the worker reconnects and runs the work item again");
+      assertEquals("\"done\"", reports.get(0).getResult().getValue());
+      assertEquals(2, streams.get(), "the stream the error ended is opened again");
+    } finally {
+      delegate.shutdownNow();
+    }
+  }
+
+  @Test
+  void errorFromTheExecutorDoesNotHoldUpClose() throws Exception {
+    // The work item the executor failed to take never runs, so it must not count as in flight:
+    // close() waits for what does.
+    CountDownLatch failed = new CountDownLatch(1);
+    ExecutorService delegate = Executors.newCachedThreadPool();
+    ExecutorService failsTheFirst = gatedExecutor(delegate, submission -> {
+      if (submission == 1) {
+        failed.countDown();
+        throw new OutOfMemoryError("unable to create native thread");
+      }
+    });
+    try {
+      startWorker(failsTheFirst, 1);
+      assertTrue(failed.await(10, TimeUnit.SECONDS), "the executor should have failed the work item");
+      java.lang.reflect.Field closeWait = DurableTaskGrpcWorker.class.getDeclaredField("closeWaitMillis");
+      closeWait.setAccessible(true);
+      closeWait.setLong(worker, 5_000);
+
+      long startedAt = System.nanoTime();
+      worker.close();
+      worker = null;
+      long closeMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAt);
+      assertTrue(closeMillis < 2_000,
+          "close() waited " + closeMillis + " ms for a work item the executor never took");
+      assertEquals(0, activityRuns.get());
+    } finally {
+      delegate.shutdownNow();
+    }
+  }
+
+  @Test
+  void workItemThatStartedBeforeTheExecutorFailedIsCancelled() throws Exception {
+    // The executor hands the task to a thread, then fails. The stream ends for the failure and the
+    // sidecar runs the work item again, so the copy already running must stop, or it runs twice.
+    ExecutorService delegate = Executors.newCachedThreadPool();
+    AtomicInteger submissions = new AtomicInteger();
+    ExecutorService failsAfterStarting = new AbstractExecutorService() {
+      @Override
+      public void execute(Runnable command) {
+        delegate.execute(command);
+        if (submissions.incrementAndGet() == 1) {
+          try {
+            activityStarted.await(10, TimeUnit.SECONDS);
+          } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+          }
+          throw new OutOfMemoryError("unable to create native thread");
+        }
+      }
+
+      @Override
+      public void shutdown() {
+        delegate.shutdown();
+      }
+
+      @Override
+      public List<Runnable> shutdownNow() {
+        return delegate.shutdownNow();
+      }
+
+      @Override
+      public boolean isShutdown() {
+        return delegate.isShutdown();
+      }
+
+      @Override
+      public boolean isTerminated() {
+        return delegate.isTerminated();
+      }
+
+      @Override
+      public boolean awaitTermination(long timeout, TimeUnit unit) throws InterruptedException {
+        return delegate.awaitTermination(timeout, unit);
+      }
+    };
+    try {
+      startWorker(failsAfterStarting, 1);
+
+      assertTrue(activityInterrupted.await(10, TimeUnit.SECONDS),
+          "the activity that started before the failure must be cancelled with its stream");
+      assertFalse(reported.await(1, TimeUnit.SECONDS), "the cancelled run reports nothing");
+    } finally {
+      delegate.shutdownNow();
+    }
+  }
+
+  @Test
+  void workItemTheExecutorQueuedBeforeItFailedDoesNotHoldBackClose() throws Exception {
+    // A ThreadPoolExecutor with no thread left queues the task, then fails to start a thread for
+    // it. The queued copy runs once a thread is free. Counted out of the in-flight work both by the
+    // failure and by that run, it would leave close() blind to the next work item, still running.
+    CountDownLatch releaseThread = new CountDownLatch(1);
+    AtomicBoolean failNext = new AtomicBoolean();
+    ThreadPoolExecutor delegate = new ThreadPoolExecutor(
+        1, 1, 0, TimeUnit.MILLISECONDS, new LinkedBlockingQueue<>()) {
+      @Override
+      public void execute(Runnable command) {
+        super.execute(command);
+        if (failNext.compareAndSet(true, false)) {
+          throw new OutOfMemoryError("unable to create native thread");
+        }
+      }
+    };
+    // The only thread is busy until the worker has dealt with the failure.
+    delegate.execute(() -> {
+      try {
+        releaseThread.await(10, TimeUnit.SECONDS);
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+      }
+    });
+    failNext.set(true);
+    Handler freesTheThread = new Handler() {
+      @Override
+      public void publish(LogRecord logRecord) {
+        String message = logRecord.getMessage();
+        if (message != null && message.startsWith("Unexpected failure handling work items")) {
+          releaseThread.countDown();
+        }
+      }
+
+      @Override
+      public void flush() {
+      }
+
+      @Override
+      public void close() {
+      }
+    };
+    Logger workerLogger = Logger.getLogger(DurableTaskGrpcWorker.class.getPackage().getName());
+    workerLogger.addHandler(freesTheThread);
+    try {
+      redeliver = true;
+      startWorker(delegate, 1);
+      // The executor runs in order: the queued copy has had its turn once the second has started.
+      assertTrue(activityStarted.await(20, TimeUnit.SECONDS), "the worker reconnects and runs the work item again");
+      assertEquals(2, streams.get());
+
+      CountDownLatch closed = new CountDownLatch(1);
+      Thread closer = new Thread(() -> {
+        worker.close();
+        closed.countDown();
+      });
+      closer.start();
+      assertFalse(closed.await(1, TimeUnit.SECONDS), "close() waits for the activity still running");
+      releaseActivity.countDown();
+
+      assertTrue(reported.await(10, TimeUnit.SECONDS), "the activity close() waited for reports");
+      assertEquals("\"done\"", reports.get(0).getResult().getValue());
+      assertEquals(1, activityRuns.get(), "the copy queued before the failure does not run");
+      assertTrue(closed.await(10, TimeUnit.SECONDS));
+      worker = null;
+    } finally {
+      workerLogger.removeHandler(freesTheThread);
       delegate.shutdownNow();
     }
   }
