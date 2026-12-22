@@ -163,6 +163,37 @@ class WorkflowHistoryCacheTest {
   }
 
   @Test
+  void writesOfADispatchThatIsNoLongerCurrentAreRefused() {
+    WorkflowHistoryCache cache = new WorkflowHistoryCache(null, 0, 0);
+    cache.noteDispatch("a", "token-1");
+    long firstStream = cache.generation();
+
+    assertTrue(cache.putIfCurrent("a", "token-1", firstStream, events(2)));
+    assertEquals(2, cache.get("a").size());
+
+    // A newer dispatch of the instance arrived on the same stream.
+    cache.noteDispatch("a", "token-2");
+    assertFalse(cache.putIfCurrent("a", "token-1", firstStream, events(3)));
+    cache.forgetIfCurrent("a", "token-1", firstStream);
+    assertEquals(2, cache.get("a").size());
+    assertFalse(cache.isLatestDispatch("a", "token-1"), "the newer dispatch's marker stays");
+
+    // The next stream: a write that read its generation on the first one is refused, even with
+    // the same token, as when the sidecar sends none.
+    cache.reset();
+    cache.noteDispatch("a", "token-2");
+    assertFalse(cache.putIfCurrent("a", "token-2", firstStream, events(3)));
+    assertNull(cache.get("a"));
+    assertTrue(cache.putIfCurrent("a", "token-2", cache.generation(), events(4)));
+    cache.forgetIfCurrent("a", "token-2", firstStream);
+    assertEquals(4, cache.get("a").size());
+
+    cache.forgetIfCurrent("a", "token-2", cache.generation());
+    assertNull(cache.get("a"));
+    assertTrue(cache.isLatestDispatch("a", "any-token"), "an instance that ended keeps no marker");
+  }
+
+  @Test
   void ttlSweepIsSliding() {
     AtomicLong clock = new AtomicLong(0);
     WorkflowHistoryCache cache = new WorkflowHistoryCache(Duration.ofSeconds(60), 0, 0, clock::get);

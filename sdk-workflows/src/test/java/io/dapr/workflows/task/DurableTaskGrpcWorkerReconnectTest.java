@@ -25,7 +25,11 @@ import io.grpc.inprocess.InProcessServerBuilder;
 import io.grpc.stub.StreamObserver;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -163,11 +167,55 @@ class DurableTaskGrpcWorkerReconnectTest {
         .build();
     worker.start();
 
-    // When the stream ends normally, the outer while(true) loop should
-    // re-establish the stream immediately (no 5s delay for normal completion).
+    // A stream that ends at once is reopened after a delay of at most a second the first time.
     boolean reached = latch.await(10, TimeUnit.SECONDS);
     assertTrue(reached,
         "Expected at least " + requiredCalls + " getWorkItems calls after normal stream end, but got " + callCount.get());
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void streamTheSidecarEndsAtOnceIsReopenedAfterAGrowingDelay(boolean cleanly) throws Exception {
+    // A sidecar that is starting, stopping or overloaded can end each stream as soon as it opens.
+    // Reopening at once would spin; a fixed delay would wait long for a sidecar that is back.
+    List<Long> openedAtNanos = new CopyOnWriteArrayList<>();
+    String serverName = InProcessServerBuilder.generateName();
+    server = InProcessServerBuilder.forName(serverName)
+        .directExecutor()
+        .addService(new TaskHubSidecarServiceGrpc.TaskHubSidecarServiceImplBase() {
+          @Override
+          public void getWorkItems(
+              OrchestratorService.GetWorkItemsRequest request,
+              StreamObserver<OrchestratorService.WorkItem> responseObserver) {
+            openedAtNanos.add(System.nanoTime());
+            if (cleanly) {
+              responseObserver.onCompleted();
+            } else {
+              responseObserver.onError(Status.UNAVAILABLE.withDescription("starting").asRuntimeException());
+            }
+          }
+        })
+        .build()
+        .start();
+    channel = InProcessChannelBuilder.forName(serverName).directExecutor().build();
+    worker = new DurableTaskGrpcWorkerBuilder().grpcChannel(channel).build();
+    worker.start();
+
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+    while (openedAtNanos.size() < 4 && System.nanoTime() < deadline) {
+      Thread.sleep(50);
+    }
+    assertTrue(openedAtNanos.size() >= 4, "the worker keeps reconnecting: " + openedAtNanos.size());
+
+    // Waits of up to 1, 2 and 4 seconds, each at least half of that.
+    long[] minimumMillis = {450, 950, 1900};
+    long[] maximumMillis = {1500, 2500, 4500};
+    for (int i = 0; i < minimumMillis.length; i++) {
+      long waitedMillis = TimeUnit.NANOSECONDS.toMillis(openedAtNanos.get(i + 1) - openedAtNanos.get(i));
+      assertTrue(waitedMillis >= minimumMillis[i] && waitedMillis <= maximumMillis[i],
+          "reconnect " + (i + 1) + " came after " + waitedMillis + " ms, expected "
+              + minimumMillis[i] + " to " + maximumMillis[i]);
+    }
   }
 
   @Test

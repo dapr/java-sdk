@@ -19,7 +19,6 @@ import io.dapr.durabletask.implementation.protobuf.OrchestratorService;
 import io.dapr.durabletask.implementation.protobuf.TaskHubSidecarServiceGrpc;
 import io.dapr.workflows.task.exception.WorkflowFailureDetails;
 import io.dapr.workflows.task.internal.TaskActivityExecutor;
-import io.grpc.StatusRuntimeException;
 import io.opentelemetry.api.trace.Span;
 import io.opentelemetry.api.trace.SpanKind;
 import io.opentelemetry.api.trace.StatusCode;
@@ -33,6 +32,7 @@ import javax.annotation.Nullable;
 
 import java.util.HashMap;
 import java.util.Map;
+import java.util.function.BooleanSupplier;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
@@ -41,6 +41,8 @@ public class ActivityRunner extends DurableRunner {
 
   private final OrchestratorService.ActivityRequest activityRequest;
   private final TaskActivityExecutor taskActivityExecutor;
+  // The sidecar took the activity's result or failure.
+  private volatile boolean resultDelivered;
 
   /**
    * Constructor.
@@ -57,17 +59,51 @@ public class ActivityRunner extends DurableRunner {
       TaskActivityExecutor taskActivityExecutor,
       TaskHubSidecarServiceGrpc.TaskHubSidecarServiceBlockingStub sidecarClient,
       @Nullable Tracer tracer) {
-    super(workItem, sidecarClient, tracer);
+    this(workItem, taskActivityExecutor, sidecarClient, tracer, null, null, null);
+  }
+
+  /**
+   * Constructor.
+   *
+   * @param workItem             work item to be executed
+   * @param taskActivityExecutor executor for the activity
+   * @param sidecarClient        sidecar client to communicate with the sidecar
+   * @param tracer               tracer to be used for tracing
+   * @param teardownStream       drops the work-item stream this item arrived on, so the sidecar
+   *                             cancels and redelivers its pending items. Invoked when the result
+   *                             cannot be delivered. May be null.
+   * @param isShuttingDown       whether the worker is closing. May be null.
+   * @param isStreamClosed       whether the stream this item arrived on has closed, so that the
+   *                             sidecar runs the activity again. May be null.
+   */
+  public ActivityRunner(
+      OrchestratorService.WorkItem workItem,
+      TaskActivityExecutor taskActivityExecutor,
+      TaskHubSidecarServiceGrpc.TaskHubSidecarServiceBlockingStub sidecarClient,
+      @Nullable Tracer tracer,
+      @Nullable Runnable teardownStream,
+      @Nullable BooleanSupplier isShuttingDown,
+      @Nullable BooleanSupplier isStreamClosed) {
+    super(workItem, sidecarClient, tracer, teardownStream, isShuttingDown, isStreamClosed);
     this.activityRequest = workItem.getActivityRequest();
     this.taskActivityExecutor = taskActivityExecutor;
   }
 
   @Override
   public void run() {
-    if (tracer != null) {
-      runWithTracing();
-    } else {
-      runWithoutTracing();
+    if (isStreamClosed()) {
+      return;
+    }
+    try {
+      if (tracer != null) {
+        runWithTracing();
+      } else {
+        runWithoutTracing();
+      }
+    } catch (Throwable e) {
+      // What fails outside the activity and its report, such as setting up the span.
+      logger.log(Level.WARNING, "Failed to run activity task.", e);
+      abandonIfUnreported(e);
     }
   }
 
@@ -86,9 +122,12 @@ public class ActivityRunner extends DurableRunner {
     try (Scope scope = span.makeCurrent()) {
       executeActivity();
     } catch (Throwable e) {
-      logger.log(Level.WARNING, "Failed to complete activity task.", e);
-      span.setStatus(StatusCode.ERROR, "Failed to complete activity task");
-      span.recordException(e);
+      if (!logIfCancelled()) {
+        logger.log(Level.WARNING, "Failed to complete activity task.", e);
+        span.setStatus(StatusCode.ERROR, "Failed to complete activity task");
+        span.recordException(e);
+      }
+      abandonIfUnreported(e);
     } finally {
       span.end();
     }
@@ -98,8 +137,27 @@ public class ActivityRunner extends DurableRunner {
     try {
       executeActivity();
     } catch (Throwable e) {
-      logger.log(Level.WARNING, "Failed to complete activity task.", e);
+      if (!logIfCancelled()) {
+        logger.log(Level.WARNING, "Failed to complete activity task.", e);
+      }
+      abandonIfUnreported(e);
     }
+  }
+
+  /**
+   * An activity whose stream closed, or whose worker is closing, is stopped on purpose and run
+   * again by the sidecar: that is no failure to warn about. One whose failure reached the sidecar
+   * failed for real, even while the worker closes.
+   *
+   * @return whether the activity was stopped with its stream or worker
+   */
+  private boolean logIfCancelled() {
+    if (this.resultDelivered || (!isStreamClosed() && !isShuttingDown())) {
+      return false;
+    }
+    logger.log(Level.FINE, "Activity ''{0}'' of instance ''{1}'' was stopped with its work-item stream.",
+        new Object[] {activityRequest.getName(), activityRequest.getWorkflowInstance().getInstanceId()});
+    return true;
   }
 
   private void executeActivity() throws Throwable {
@@ -118,7 +176,7 @@ public class ActivityRunner extends DurableRunner {
     } catch (Throwable e) {
       failureDetails = Orchestration.TaskFailureDetails.newBuilder()
           .setErrorType(e.getClass().getName())
-          .setErrorMessage(e.getMessage())
+          .setErrorMessage(e.getMessage() != null ? e.getMessage() : "")
           .setStackTrace(StringValue.of(WorkflowFailureDetails.getFullStackTrace(e)))
           .build();
       failureException = e;
@@ -138,12 +196,19 @@ public class ActivityRunner extends DurableRunner {
       responseBuilder.setFailureDetails(failureDetails);
     }
 
-    try {
-      this.sidecarClient.completeActivityTask(responseBuilder.build());
-    } catch (StatusRuntimeException e) {
-      logException(e);
-      throw e;
+    OrchestratorService.ActivityResponse response = responseBuilder.build();
+    RuntimeException reportFailure = report(
+        String.format("result of activity '%s#%d' of instance '%s'",
+            activityRequest.getName(), activityRequest.getTaskId(),
+            activityRequest.getWorkflowInstance().getInstanceId()),
+        response.getSerializedSize(),
+        client -> client.completeActivityTask(response),
+        (client, tooLarge) -> client.completeActivityTask(
+            response.toBuilder().clearResult().setFailureDetails(tooLarge).build()));
+    if (reportFailure != null) {
+      throw reportFailure;
     }
+    this.resultDelivered = true;
 
     if (failureException != null) {
       throw failureException;
