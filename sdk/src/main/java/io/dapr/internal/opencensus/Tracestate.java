@@ -17,6 +17,7 @@ import javax.annotation.concurrent.Immutable;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.regex.Pattern;
 
 /**
  * Carries tracing-system specific context in a list of key-value pairs. TraceState allows different
@@ -37,7 +38,9 @@ import java.util.List;
  */
 @Immutable
 class Tracestate {
-  private static final int KEY_MAX_SIZE = 256;
+  private static final String KEY_CHARS = "[a-z0-9_\\-*/]";
+  private static final Pattern KEY_PATTERN = Pattern.compile(
+      "[a-z]" + KEY_CHARS + "{0,255}|[a-z0-9]" + KEY_CHARS + "{0,240}@[a-z]" + KEY_CHARS + "{0,13}");
   private static final int VALUE_MAX_SIZE = 256;
   private static final int MAX_KEY_VALUE_PAIRS = 32;
 
@@ -222,29 +225,9 @@ class Tracestate {
     }
   }
 
-  // Key is opaque string up to 256 characters printable. It MUST begin with a lowercase letter
-  // or a digit, and can only contain lowercase letters a-z, digits 0-9, underscores _, dashes -,
-  // asterisks *, forward slashes / and at signs @ (used by multi-tenant keys, as in tenant@vendor).
+  // Key is either a simple key or a multi-tenant key (tenant@system), as defined by W3C Trace Context.
   static boolean validateKey(String key) {
-    if (key.length() > KEY_MAX_SIZE
-        || key.isEmpty()
-        || !((key.charAt(0) >= 'a' && key.charAt(0) <= 'z')
-            || (key.charAt(0) >= '0' && key.charAt(0) <= '9'))) {
-      return false;
-    }
-    for (int i = 1; i < key.length(); i++) {
-      char c = key.charAt(i);
-      if (!(c >= 'a' && c <= 'z')
-          && !(c >= '0' && c <= '9')
-          && c != '_'
-          && c != '-'
-          && c != '*'
-          && c != '/'
-          && c != '@') {
-        return false;
-      }
-    }
-    return true;
+    return KEY_PATTERN.matcher(key).matches();
   }
 
   // Value is opaque string up to 256 characters printable ASCII RFC0020 characters (i.e., the range

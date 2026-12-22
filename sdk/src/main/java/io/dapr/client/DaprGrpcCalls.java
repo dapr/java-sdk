@@ -126,7 +126,7 @@ final class DaprGrpcCalls {
   <T, R> CompletableFuture<R> createFuture(
       BiConsumer<DaprGrpc.DaprStub, StreamObserver<T>> call, Function<T, R> mapper) {
     ContextView context = OpenTelemetryContext.current();
-    CompletableFuture<T> response = retryPolicy.apply(() -> {
+    return retryPolicy.apply(() -> {
       CompletableFuture<T> future = new CompletableFuture<>();
       try {
         call.accept(intercept(context), createStreamObserver(future));
@@ -134,24 +134,7 @@ final class DaprGrpcCalls {
         future.completeExceptionally(DaprException.propagate(e));
       }
       return future;
-    });
-    // Not thenApply: it would hand a CompletionException to the callbacks instead of the DaprException.
-    CompletableFuture<R> result = new CompletableFuture<>();
-    response.whenComplete((value, error) -> {
-      if (error != null) {
-        result.completeExceptionally(error);
-        return;
-      }
-      try {
-        result.complete(mapper.apply(value));
-      } catch (Exception e) {
-        result.completeExceptionally(DaprException.propagate(e));
-      } catch (Throwable e) {
-        result.completeExceptionally(e);
-      }
-    });
-    result.whenComplete((value, error) -> response.cancel(false));
-    return result;
+    }, mapper);
   }
 
   private <T> StreamObserver<T> createStreamObserver(CompletableFuture<T> future) {

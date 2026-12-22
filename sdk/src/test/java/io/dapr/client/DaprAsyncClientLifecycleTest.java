@@ -110,6 +110,24 @@ public class DaprAsyncClientLifecycleTest {
   }
 
   @Test
+  public void callIsCancelledWhileACallbackBlocks() throws Exception {
+    CompletableFuture<Void> result = client.deleteState(STORE, "key");
+    assertTrue(started.await(5, TimeUnit.SECONDS));
+    CompletableFuture<Boolean> cancelledInCallback = result.handle((value, error) -> {
+      try {
+        return cancelled.await(5, TimeUnit.SECONDS);
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+        return false;
+      }
+    });
+
+    result.cancel(false);
+
+    assertTrue(cancelledInCallback.join());
+  }
+
+  @Test
   public void completingTheFutureCancelsTheCall() throws Exception {
     CompletableFuture<Void> result = client.deleteState(STORE, "key");
     assertTrue(started.await(5, TimeUnit.SECONDS));
