@@ -22,6 +22,7 @@ import reactor.core.publisher.Mono;
 import reactor.util.retry.Retry;
 
 import java.time.Duration;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
@@ -95,7 +96,8 @@ public final class RetryPolicy {
    * unlimited, otherwise exponential from 500 ms up to 5 s with jitter.
    *
    * <p>Completing or cancelling the returned future stops any pending retry and cancels the future of the
-   * attempt in progress, before the callbacks of the returned future run.
+   * attempt in progress, before the callbacks of the returned future run. With {@code completeAsync} and the
+   * {@code obtrude} methods, it happens after them.
    *
    * @param action Starts one attempt of the action.
    * @param mapper Converts the response of the successful attempt. Its errors are not retried.
@@ -294,6 +296,8 @@ public final class RetryPolicy {
 
     @Override
     public boolean completeExceptionally(Throwable error) {
+      // Checked before stop(), because a stopped future that is not completed would never finish.
+      Objects.requireNonNull(error);
       stop();
       return super.completeExceptionally(error);
     }

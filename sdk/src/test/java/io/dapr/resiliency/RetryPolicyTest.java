@@ -413,6 +413,17 @@ public class RetryPolicyTest {
   }
 
   @Test
+  public void futureStillCompletesAfterANullError() throws Exception {
+    CompletableFuture<String> attempt = new CompletableFuture<>();
+    CompletableFuture<String> result = new RetryPolicy(3).apply(() -> attempt, Function.identity());
+
+    assertThrows(NullPointerException.class, () -> result.completeExceptionally(null));
+    attempt.complete(SUCCESS_MESSAGE);
+
+    assertEquals(SUCCESS_MESSAGE, result.get(5, TimeUnit.SECONDS));
+  }
+
+  @Test
   public void futureCompletedAsyncCancelsTheAttempt() {
     CompletableFuture<String> attempt = new CompletableFuture<>();
     CompletableFuture<String> result = new RetryPolicy(3).apply(() -> attempt, Function.identity());
