@@ -15,11 +15,13 @@ package io.dapr.client;
 
 import com.google.protobuf.ByteString;
 import com.google.protobuf.Empty;
+import io.dapr.client.domain.GetStateRequest;
 import io.dapr.client.domain.State;
 import io.dapr.client.domain.StateOptions;
 import io.dapr.client.domain.TransactionalStateOperation;
 import io.dapr.client.resiliency.ResiliencyOptions;
 import io.dapr.exceptions.DaprException;
+import io.dapr.serializer.DaprObjectSerializer;
 import io.dapr.serializer.DefaultObjectSerializer;
 import io.dapr.utils.TypeRef;
 import io.dapr.v1.CommonProtos;
@@ -43,6 +45,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
@@ -133,6 +136,91 @@ public class DaprAsyncClientGrpcTest {
     assertEquals("value", state.getValue());
     assertEquals("1", state.getEtag());
     assertEquals(options, state.getOptions());
+  }
+
+  @Test
+  public void getStateSendsOptionsOfState() {
+    doAnswer((Answer<Void>) invocation -> {
+      DaprStateProtos.GetStateRequest req = invocation.getArgument(0);
+      assertEquals(CommonProtos.StateOptions.StateConsistency.CONSISTENCY_STRONG, req.getConsistency());
+      StreamObserver<DaprStateProtos.GetStateResponse> observer = invocation.getArgument(1);
+      observer.onNext(DaprStateProtos.GetStateResponse.getDefaultInstance());
+      observer.onCompleted();
+      return null;
+    }).when(daprStub).getState(any(DaprStateProtos.GetStateRequest.class), any());
+
+    StateOptions options = new StateOptions(StateOptions.Consistency.STRONG, null);
+    State<String> state = new State<>("key", null, null, options);
+
+    assertEquals(options, client.getState(STATE_STORE_NAME, state, String.class).join().getOptions());
+  }
+
+  @Test
+  public void getStateKeepsOptionsWhenRequestChangesAfterTheCall() {
+    AtomicReference<StreamObserver<DaprStateProtos.GetStateResponse>> observer = new AtomicReference<>();
+    doAnswer((Answer<Void>) invocation -> {
+      observer.set(invocation.getArgument(1));
+      return null;
+    }).when(daprStub).getState(any(DaprStateProtos.GetStateRequest.class), any());
+    StateOptions options = new StateOptions(StateOptions.Consistency.STRONG, null);
+    GetStateRequest request = new GetStateRequest(STATE_STORE_NAME, "key").setStateOptions(options);
+
+    CompletableFuture<State<String>> result = client.getState(request, TypeRef.STRING);
+    request.setStateOptions(null);
+    observer.get().onNext(DaprStateProtos.GetStateResponse.getDefaultInstance());
+    observer.get().onCompleted();
+
+    assertEquals(options, result.join().getOptions());
+  }
+
+  @Test
+  public void saveStateContentTypeErrorFailsTheFuture() {
+    DaprObjectSerializer serializer = mock(DaprObjectSerializer.class);
+    when(serializer.getContentType()).thenThrow(new IllegalStateException("no content type"));
+    DaprAsyncClient failingClient = new DaprAsyncClientImpl(channel, daprStub, serializer, null, null);
+
+    for (CompletableFuture<Void> result : List.of(
+        failingClient.saveState(STATE_STORE_NAME, "key", "value"),
+        failingClient.saveState(STATE_STORE_NAME, "key", null, "value", Map.of(), null))) {
+      CompletionException e = assertThrows(CompletionException.class, result::join);
+      assertInstanceOf(DaprException.class, e.getCause());
+    }
+  }
+
+  @Test
+  public void callbacksReceiveDaprExceptionDirectly() {
+    doAnswer((Answer<Void>) invocation -> {
+      StreamObserver<Empty> observer = invocation.getArgument(1);
+      observer.onError(new StatusRuntimeException(Status.ABORTED));
+      return null;
+    }).when(daprStub).deleteState(any(DaprStateProtos.DeleteStateRequest.class), any());
+
+    Throwable error = client.deleteState(STATE_STORE_NAME, "key").handle((value, e) -> e).join();
+
+    assertEquals("ABORTED", assertInstanceOf(DaprException.class, error).getErrorCode());
+  }
+
+  @Test
+  public void deserializerErrorsReachTheCallback() throws Exception {
+    doAnswer((Answer<Void>) invocation -> {
+      StreamObserver<DaprStateProtos.GetStateResponse> observer = invocation.getArgument(1);
+      observer.onNext(DaprStateProtos.GetStateResponse.getDefaultInstance());
+      observer.onCompleted();
+      return null;
+    }).when(daprStub).getState(any(DaprStateProtos.GetStateRequest.class), any());
+    DaprObjectSerializer serializer = mock(DaprObjectSerializer.class);
+    IllegalStateException exception = new IllegalStateException("cannot read");
+    LinkageError fatal = new LinkageError("missing class");
+    when(serializer.deserialize(any(), any())).thenThrow(exception).thenThrow(fatal);
+    DaprAsyncClient failingClient = new DaprAsyncClientImpl(channel, daprStub, serializer, null, null);
+
+    Throwable error = failingClient.getState(STATE_STORE_NAME, "key", String.class)
+        .handle((value, e) -> e).get(5, TimeUnit.SECONDS);
+    assertEquals(exception, assertInstanceOf(DaprException.class, error).getCause());
+
+    error = failingClient.getState(STATE_STORE_NAME, "key", String.class)
+        .handle((value, e) -> e).get(5, TimeUnit.SECONDS);
+    assertEquals(fatal, error);
   }
 
   @Test

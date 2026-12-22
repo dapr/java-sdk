@@ -162,24 +162,32 @@ class DaprAsyncClientImpl implements DaprAsyncClient {
   @Override
   public CompletableFuture<Void> saveState(
       String storeName, String key, String etag, Object value, StateOptions options) {
-    Map<String, String> meta = null;
-    if (value != null) {
-      meta = Collections.singletonMap("contentType", stateSerializer.getContentType());
+    try {
+      Map<String, String> meta = null;
+      if (value != null) {
+        meta = Collections.singletonMap("contentType", stateSerializer.getContentType());
+      }
+      State<?> state = new State<>(key, value, etag, meta, options);
+      return this.saveBulkState(storeName, Collections.singletonList(state));
+    } catch (Exception e) {
+      return CompletableFuture.failedFuture(DaprException.propagate(e));
     }
-    State<?> state = new State<>(key, value, etag, meta, options);
-    return this.saveBulkState(storeName, Collections.singletonList(state));
   }
 
   @Override
   public CompletableFuture<Void> saveState(
       String storeName, String key, String etag, Object value, Map<String, String> meta, StateOptions options) {
-    Map<String, String> metaCopy = meta == null ? new HashMap<>() : new HashMap<>(meta);
-    if (value != null) {
-      metaCopy.putIfAbsent("contentType", stateSerializer.getContentType());
-    }
+    try {
+      Map<String, String> metaCopy = meta == null ? new HashMap<>() : new HashMap<>(meta);
+      if (value != null) {
+        metaCopy.putIfAbsent("contentType", stateSerializer.getContentType());
+      }
 
-    State<?> state = new State<>(key, value, etag, metaCopy, options);
-    return this.saveBulkState(storeName, Collections.singletonList(state));
+      State<?> state = new State<>(key, value, etag, metaCopy, options);
+      return this.saveBulkState(storeName, Collections.singletonList(state));
+    } catch (Exception e) {
+      return CompletableFuture.failedFuture(DaprException.propagate(e));
+    }
   }
 
   @Override

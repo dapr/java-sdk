@@ -125,7 +125,21 @@ final class DaprGrpcCalls {
       }
       return future;
     });
-    CompletableFuture<R> result = response.thenApply(mapper);
+    // Not thenApply: it would hand a CompletionException to the callbacks instead of the DaprException.
+    CompletableFuture<R> result = new CompletableFuture<>();
+    response.whenComplete((value, error) -> {
+      if (error != null) {
+        result.completeExceptionally(error);
+        return;
+      }
+      try {
+        result.complete(mapper.apply(value));
+      } catch (Exception e) {
+        result.completeExceptionally(DaprException.propagate(e));
+      } catch (Throwable e) {
+        result.completeExceptionally(e);
+      }
+    });
     result.whenComplete((value, error) -> response.cancel(false));
     return result;
   }

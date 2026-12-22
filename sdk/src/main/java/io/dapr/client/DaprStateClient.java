@@ -78,6 +78,8 @@ final class DaprStateClient {
 
   <T> Mono<State<T>> getState(GetStateRequest request, TypeRef<T> type) {
     try {
+      final String key = request.getKey();
+      final StateOptions options = request.getStateOptions();
       DaprStateProtos.GetStateRequest envelope = toGetStateProto(request);
 
       return Mono.deferContextual(
@@ -85,7 +87,7 @@ final class DaprStateClient {
               grpcCalls.<DaprStateProtos.GetStateResponse>createMono(
                   it -> grpcCalls.intercept(context).getState(envelope, it)
               )
-      ).map(it -> toState(it, request, type));
+      ).map(it -> toState(it, key, options, type));
     } catch (Exception ex) {
       return DaprException.wrapMono(ex);
     }
@@ -93,10 +95,12 @@ final class DaprStateClient {
 
   <T> CompletableFuture<State<T>> getStateAsync(GetStateRequest request, TypeRef<T> type) {
     try {
+      final String key = request.getKey();
+      final StateOptions options = request.getStateOptions();
       DaprStateProtos.GetStateRequest envelope = toGetStateProto(request);
 
       return grpcCalls.<DaprStateProtos.GetStateResponse, State<T>>createFuture(
-          (stub, it) -> stub.getState(envelope, it), it -> toState(it, request, type));
+          (stub, it) -> stub.getState(envelope, it), it -> toState(it, key, options, type));
     } catch (Exception ex) {
       return CompletableFuture.failedFuture(DaprException.propagate(ex));
     }
@@ -127,9 +131,10 @@ final class DaprStateClient {
     return builder.build();
   }
 
-  private <T> State<T> toState(DaprStateProtos.GetStateResponse response, GetStateRequest request, TypeRef<T> type) {
+  private <T> State<T> toState(
+      DaprStateProtos.GetStateResponse response, String key, StateOptions options, TypeRef<T> type) {
     try {
-      return buildStateKeyValue(response, request.getKey(), request.getStateOptions(), type);
+      return buildStateKeyValue(response, key, options, type);
     } catch (IOException ex) {
       throw DaprException.propagate(ex);
     }

@@ -34,7 +34,8 @@ import java.util.concurrent.CompletableFuture;
  *
  * <p>Each method starts the call and returns at once. A failed call completes the future
  * exceptionally with a {@link io.dapr.exceptions.DaprException}, or with an {@link IllegalArgumentException}
- * when the arguments are invalid.
+ * when the client rejects an argument, such as an empty store name. The client does not check every argument:
+ * a null request, list or key can also give a {@link io.dapr.exceptions.DaprException}.
  *
  * <p>When {@code opentelemetry-api} is on the classpath, each call sends the W3C trace context and baggage
  * of the OpenTelemetry context that is current on the calling thread.

@@ -702,6 +702,23 @@ public class DaprClientGrpcTest {
   }
 
   @Test
+  public void getStateKeepsOptionsWhenRequestChangesAfterTheCall() {
+    doAnswer((Answer<Void>) invocation -> {
+      StreamObserver<DaprStateProtos.GetStateResponse> observer = invocation.getArgument(1);
+      observer.onNext(DaprStateProtos.GetStateResponse.getDefaultInstance());
+      observer.onCompleted();
+      return null;
+    }).when(daprStub).getState(any(DaprStateProtos.GetStateRequest.class), any());
+    StateOptions options = new StateOptions(StateOptions.Consistency.STRONG, null);
+    GetStateRequest request = new GetStateRequest(STATE_STORE_NAME, "key").setStateOptions(options);
+
+    Mono<State<String>> result = client.getState(request, TypeRef.STRING);
+    request.setStateOptions(null);
+
+    assertEquals(options, result.block().getOptions());
+  }
+
+  @Test
   public void getStateStringValueNoHotMono() throws IOException {
     AtomicBoolean called = new AtomicBoolean(false);
     String etag = "ETag1";

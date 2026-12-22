@@ -21,8 +21,11 @@ import reactor.core.Exceptions;
 import reactor.core.publisher.Mono;
 import reactor.test.StepVerifier;
 
+import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Supplier;
 
@@ -158,6 +161,26 @@ public class RetryPolicyTest {
     CompletionException e = assertThrows(CompletionException.class, result::join);
     assertSame(RETRYABLE_EXCEPTION, e.getCause());
     assertEquals(4, callCounter.get());
+  }
+
+  @Test
+  public void futureRetriesWaitForTheBackoff() {
+    List<Long> attempts = new CopyOnWriteArrayList<>();
+    RetryPolicy policy = new RetryPolicy(3);
+
+    CompletableFuture<String> result = policy.apply(() -> {
+      attempts.add(System.nanoTime());
+      return CompletableFuture.failedFuture(RETRYABLE_EXCEPTION);
+    });
+    assertThrows(CompletionException.class, result::join);
+
+    // Lowest delay of each retry: 500 ms, 1 s and 2 s with a jitter of 50%, never below 500 ms.
+    long[] minimumMillis = {500, 500, 1000};
+    assertEquals(minimumMillis.length + 1, attempts.size());
+    for (int i = 0; i < minimumMillis.length; i++) {
+      long waited = TimeUnit.NANOSECONDS.toMillis(attempts.get(i + 1) - attempts.get(i));
+      assertTrue(waited >= minimumMillis[i], "retry " + (i + 1) + " waited " + waited + " ms");
+    }
   }
 
   @Test
