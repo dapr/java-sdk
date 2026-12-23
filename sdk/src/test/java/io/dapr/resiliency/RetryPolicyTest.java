@@ -21,13 +21,13 @@ import reactor.core.Exceptions;
 import reactor.core.publisher.Mono;
 import reactor.test.StepVerifier;
 
-import java.util.List;
 import java.time.Duration;
+import java.util.List;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
-import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -138,8 +138,8 @@ public class RetryPolicyTest {
     AtomicInteger callCounter = new AtomicInteger();
     RetryPolicy policy = new RetryPolicy(0);
 
-    CompletableFuture<String> result =
-        policy.apply(createFutureErrorAndReturn(callCounter, Integer.MAX_VALUE, RETRYABLE_EXCEPTION), Function.identity());
+    CompletableFuture<String> result = policy.apply(
+        createFutureErrorAndReturn(callCounter, Integer.MAX_VALUE, RETRYABLE_EXCEPTION), Function.identity());
 
     CompletionException e = assertThrows(CompletionException.class, result::join);
     assertSame(RETRYABLE_EXCEPTION, e.getCause());
@@ -163,8 +163,8 @@ public class RetryPolicyTest {
     AtomicInteger callCounter = new AtomicInteger();
     RetryPolicy policy = new RetryPolicy(3);
 
-    CompletableFuture<String> result =
-        policy.apply(createFutureErrorAndReturn(callCounter, Integer.MAX_VALUE, RETRYABLE_EXCEPTION), Function.identity());
+    CompletableFuture<String> result = policy.apply(
+        createFutureErrorAndReturn(callCounter, Integer.MAX_VALUE, RETRYABLE_EXCEPTION), Function.identity());
 
     CompletionException e = assertThrows(CompletionException.class, result::join);
     assertSame(RETRYABLE_EXCEPTION, e.getCause());
@@ -208,8 +208,8 @@ public class RetryPolicyTest {
     AtomicInteger callCounter = new AtomicInteger();
     RetryPolicy policy = new RetryPolicy(3);
 
-    CompletableFuture<String> result =
-        policy.apply(createFutureErrorAndReturn(callCounter, Integer.MAX_VALUE, RETRYABLE_EXCEPTION), Function.identity());
+    CompletableFuture<String> result = policy.apply(
+        createFutureErrorAndReturn(callCounter, Integer.MAX_VALUE, RETRYABLE_EXCEPTION), Function.identity());
     assertTrue(result.cancel(false));
     // The first retry waits at most 750 ms.
     Thread.sleep(1000);
@@ -359,8 +359,8 @@ public class RetryPolicyTest {
     RetryPolicy policy = new RetryPolicy(-1);
     policy.close();
 
-    CompletableFuture<String> result =
-        policy.apply(createFutureErrorAndReturn(callCounter, Integer.MAX_VALUE, RETRYABLE_EXCEPTION), Function.identity());
+    CompletableFuture<String> result = policy.apply(
+        createFutureErrorAndReturn(callCounter, Integer.MAX_VALUE, RETRYABLE_EXCEPTION), Function.identity());
 
     assertSame(RETRYABLE_EXCEPTION, result.handle((value, e) -> e).get(5, TimeUnit.SECONDS));
     assertEquals(1, callCounter.get());

@@ -374,7 +374,8 @@ public class DaprAsyncClientGrpcTest {
     }).when(daprStub).executeStateTransaction(any(DaprStateProtos.ExecuteStateTransactionRequest.class), any());
 
     List<TransactionalStateOperation<?>> operations = List.of(
-        new TransactionalStateOperation<>(TransactionalStateOperation.OperationType.UPSERT, new State<>("k", "v", (String) null)),
+        new TransactionalStateOperation<>(TransactionalStateOperation.OperationType.UPSERT,
+            new State<>("k", "v", (String) null)),
         new TransactionalStateOperation<>(TransactionalStateOperation.OperationType.DELETE, new State<>("d")));
     assertNull(client.executeStateTransaction(STATE_STORE_NAME, operations).join());
 

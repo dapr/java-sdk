@@ -50,8 +50,9 @@ public class OpenTelemetryContextTest {
   }
 
   /**
-   * Hides the classes of {@code hiddenPackage} and loads its own copy of the {@code io.dapr.internal.opentelemetry} classes,
-   * so their static state is computed without those classes on the classpath.
+   * Hides the classes of {@code hiddenPackage} and loads its own copy of the
+   * {@code io.dapr.internal.opentelemetry} classes, so their static state is computed without those classes
+   * on the classpath.
    */
   private static final class WithoutOpenTelemetry extends ClassLoader {
 
