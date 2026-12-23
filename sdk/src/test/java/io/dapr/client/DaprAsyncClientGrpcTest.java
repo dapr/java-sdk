@@ -449,19 +449,19 @@ public class DaprAsyncClientGrpcTest {
   @Test
   public void cancellingTheFutureStopsRetries() throws Exception {
     DaprAsyncClient retryingClient = new DaprAsyncClientImpl(channel, daprStub, new DefaultObjectSerializer(),
-        new ResiliencyOptions().setMaxRetries(-1), null);
-    AtomicReference<StreamObserver<Empty>> firstAttempt = new AtomicReference<>();
+        new ResiliencyOptions().setMaxRetries(3), null);
     AtomicInteger attempts = new AtomicInteger();
     doAnswer((Answer<Void>) invocation -> {
       attempts.incrementAndGet();
-      firstAttempt.compareAndSet(null, invocation.getArgument(1));
+      StreamObserver<Empty> observer = invocation.getArgument(1);
+      observer.onError(new StatusRuntimeException(Status.UNAVAILABLE));
       return null;
     }).when(daprStub).deleteState(any(DaprStateProtos.DeleteStateRequest.class), any());
 
     CompletableFuture<Void> result = retryingClient.deleteState(STATE_STORE_NAME, "key");
     assertTrue(result.cancel(false));
-    firstAttempt.get().onError(new StatusRuntimeException(Status.UNAVAILABLE));
-    Thread.sleep(200);
+    // The first retry waits at most 750 ms.
+    Thread.sleep(1000);
 
     assertEquals(1, attempts.get());
   }

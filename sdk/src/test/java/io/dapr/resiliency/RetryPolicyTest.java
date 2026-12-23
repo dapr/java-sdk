@@ -29,6 +29,7 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
@@ -205,16 +206,13 @@ public class RetryPolicyTest {
   @Test
   public void futureCancelledStopsRetries() throws Exception {
     AtomicInteger callCounter = new AtomicInteger();
-    CompletableFuture<String> firstAttempt = new CompletableFuture<>();
-    RetryPolicy policy = new RetryPolicy(-1);
+    RetryPolicy policy = new RetryPolicy(3);
 
-    CompletableFuture<String> result = policy.apply(() -> {
-      callCounter.incrementAndGet();
-      return firstAttempt;
-    }, Function.identity());
+    CompletableFuture<String> result =
+        policy.apply(createFutureErrorAndReturn(callCounter, Integer.MAX_VALUE, RETRYABLE_EXCEPTION), Function.identity());
     assertTrue(result.cancel(false));
-    firstAttempt.completeExceptionally(RETRYABLE_EXCEPTION);
-    Thread.sleep(200);
+    // The first retry waits at most 750 ms.
+    Thread.sleep(1000);
 
     assertEquals(1, callCounter.get());
   }
@@ -289,11 +287,35 @@ public class RetryPolicyTest {
       return CompletableFuture.failedFuture(RETRYABLE_EXCEPTION);
     }, Function.identity());
     assertTrue(thirdAttempt.await(10, TimeUnit.SECONDS));
+    // Lets the third attempt fail, so that the future waits for its retry.
+    Thread.sleep(200);
 
     policy.close();
 
     // The third retry waits at least 1000 ms.
-    assertSame(RETRYABLE_EXCEPTION, result.handle((value, e) -> e).get(900, TimeUnit.MILLISECONDS));
+    assertSame(RETRYABLE_EXCEPTION, result.handle((value, e) -> e).get(700, TimeUnit.MILLISECONDS));
+  }
+
+  @Test
+  public void futureRetryInProgressFinishesAfterClose() throws Exception {
+    CountDownLatch retryStarted = new CountDownLatch(1);
+    AtomicInteger callCounter = new AtomicInteger();
+    CompletableFuture<String> retry = new CompletableFuture<>();
+    RetryPolicy policy = new RetryPolicy(-1);
+    CompletableFuture<String> result = policy.apply(() -> {
+      if (callCounter.incrementAndGet() == 1) {
+        return CompletableFuture.failedFuture(RETRYABLE_EXCEPTION);
+      }
+      retryStarted.countDown();
+      return retry;
+    }, Function.identity());
+    assertTrue(retryStarted.await(5, TimeUnit.SECONDS));
+
+    policy.close();
+
+    assertThrows(TimeoutException.class, () -> result.get(200, TimeUnit.MILLISECONDS));
+    retry.complete(SUCCESS_MESSAGE);
+    assertEquals(SUCCESS_MESSAGE, result.get(5, TimeUnit.SECONDS));
   }
 
   @Test
