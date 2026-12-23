@@ -27,6 +27,7 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executor;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
@@ -96,8 +97,7 @@ public final class RetryPolicy {
    * unlimited, otherwise exponential from 500 ms up to 5 s with jitter.
    *
    * <p>Completing or cancelling the returned future stops any pending retry and cancels the future of the
-   * attempt in progress, before the callbacks of the returned future run. With {@code completeAsync} and the
-   * {@code obtrude} methods, it happens after them.
+   * attempt in progress, before the callbacks of the returned future run.
    *
    * @param action Starts one attempt of the action.
    * @param mapper Converts the response of the successful attempt. Its errors are not retried.
@@ -107,8 +107,6 @@ public final class RetryPolicy {
    */
   public <T, R> CompletableFuture<R> apply(Supplier<CompletableFuture<T>> action, Function<T, R> mapper) {
     RetryFuture<R> result = new RetryFuture<>();
-    // Covers the ways to complete a future that RetryFuture does not override, such as completeAsync.
-    result.whenComplete((value, error) -> result.stop());
     attempt(action, mapper, 0, result);
     return result;
   }
@@ -306,6 +304,32 @@ public final class RetryPolicy {
     public boolean cancel(boolean mayInterruptIfRunning) {
       stop();
       return super.cancel(mayInterruptIfRunning);
+    }
+
+    // Also covers completeAsync(supplier), which calls this method.
+    @Override
+    public CompletableFuture<R> completeAsync(Supplier<? extends R> supplier, Executor executor) {
+      Objects.requireNonNull(supplier);
+      return super.completeAsync(() -> {
+        try {
+          return supplier.get();
+        } finally {
+          stop();
+        }
+      }, executor);
+    }
+
+    @Override
+    public void obtrudeValue(R value) {
+      stop();
+      super.obtrudeValue(value);
+    }
+
+    @Override
+    public void obtrudeException(Throwable error) {
+      Objects.requireNonNull(error);
+      stop();
+      super.obtrudeException(error);
     }
   }
 }

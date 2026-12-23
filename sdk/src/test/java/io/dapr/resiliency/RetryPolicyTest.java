@@ -412,7 +412,13 @@ public class RetryPolicyTest {
     List<Consumer<CompletableFuture<String>>> completions = List.of(
         future -> future.cancel(false),
         future -> future.complete("other"),
-        future -> future.completeExceptionally(new ArithmeticException()));
+        future -> future.completeExceptionally(new ArithmeticException()),
+        future -> future.completeAsync(() -> "other", Runnable::run),
+        future -> future.completeAsync(() -> {
+          throw new ArithmeticException();
+        }, Runnable::run),
+        future -> future.obtrudeValue("other"),
+        future -> future.obtrudeException(new ArithmeticException()));
     for (Consumer<CompletableFuture<String>> completion : completions) {
       CompletableFuture<String> attempt = new CompletableFuture<>();
       AtomicBoolean attemptCancelled = new AtomicBoolean();
@@ -440,6 +446,8 @@ public class RetryPolicyTest {
     CompletableFuture<String> result = new RetryPolicy(3).apply(() -> attempt, Function.identity());
 
     assertThrows(NullPointerException.class, () -> result.completeExceptionally(null));
+    assertThrows(NullPointerException.class, () -> result.completeAsync(null));
+    assertThrows(NullPointerException.class, () -> result.obtrudeException(null));
     attempt.complete(SUCCESS_MESSAGE);
 
     assertEquals(SUCCESS_MESSAGE, result.get(5, TimeUnit.SECONDS));
