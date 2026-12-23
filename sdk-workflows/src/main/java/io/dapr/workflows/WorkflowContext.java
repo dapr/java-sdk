@@ -633,7 +633,8 @@ public interface WorkflowContext {
    * @param input      the serializable input to send to the detached workflow
    * @param instanceID the unique ID of the detached workflow, or {@code null} to generate one
    * @param startTime  the time at which the detached workflow should start, or {@code null} to start immediately
-   * @param options    the app ID to route to; retry and history propagation options are not supported
+   * @param options    the app ID to route to and the priority level; retry and history propagation options are not
+   *                   supported. A detached workflow scheduled without a level does not inherit this workflow's.
    * @return the instance ID of the detached workflow
    * @throws IllegalArgumentException if {@code instanceID} is blank, or {@code options} sets a retry policy, a
    *                                  retry handler, or a history propagation scope

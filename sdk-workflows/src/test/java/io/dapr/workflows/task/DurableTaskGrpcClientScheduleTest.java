@@ -134,6 +134,18 @@ class DurableTaskGrpcClientScheduleTest {
   }
 
   @Test
+  void scheduleWithPrioritySetsPriority() {
+    client.scheduleNewOrchestrationInstance(ORCHESTRATION_NAME, new NewOrchestrationInstanceOptions()
+        .setPriority(Orchestration.Priority.newBuilder()
+            .setPriorityLevel(Orchestration.PriorityLevel.PRIORITY_LEVEL_LOW).build()));
+    assertEquals(Orchestration.PriorityLevel.PRIORITY_LEVEL_LOW,
+        capturedRequest.get().getPriority().getPriorityLevel());
+
+    client.scheduleNewOrchestrationInstance(ORCHESTRATION_NAME, new NewOrchestrationInstanceOptions());
+    assertFalse(capturedRequest.get().hasPriority());
+  }
+
+  @Test
   void scheduleWithEnforceUniqueInstanceIdSurfacesAlreadyExists() {
     responseStatus.set(Status.ALREADY_EXISTS.withDescription("a workflow with ID 'myInstance' already exists"));
     NewOrchestrationInstanceOptions options = new NewOrchestrationInstanceOptions()

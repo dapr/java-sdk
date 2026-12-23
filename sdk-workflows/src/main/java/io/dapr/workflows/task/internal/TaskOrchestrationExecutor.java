@@ -481,6 +481,9 @@ public final class TaskOrchestrationExecutor {
         scheduleTaskBuilder.setHistoryPropagationScope(
             options.getHistoryPropagationScope().toProto());
       }
+      if (options != null && options.hasPriority()) {
+        scheduleTaskBuilder.setPriority(options.getPriority().toProto());
+      }
 
       TaskFactory<V> taskFactory = () -> {
         int id = this.sequenceNumber++;
@@ -646,6 +649,9 @@ public final class TaskOrchestrationExecutor {
         createSubOrchestrationActionBuilder.setHistoryPropagationScope(
             options.getHistoryPropagationScope().toProto());
       }
+      if (options != null && options.hasPriority()) {
+        createSubOrchestrationActionBuilder.setPriority(options.getPriority().toProto());
+      }
 
       TaskFactory<V> taskFactory = () -> {
         int id = this.sequenceNumber++;
@@ -741,6 +747,9 @@ public final class TaskOrchestrationExecutor {
       }
       if (startTime != null) {
         createDetachedBuilder.setScheduledStartTimestamp(DataConverter.getTimestampFromInstant(startTime));
+      }
+      if (options != null && options.hasPriority()) {
+        createDetachedBuilder.setPriority(options.getPriority().toProto());
       }
 
       int id = this.sequenceNumber++;

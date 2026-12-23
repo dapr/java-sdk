@@ -224,6 +224,10 @@ public final class DurableTaskGrpcClient extends DurableTaskClient {
       builder.setOrdering(options.getOrdering());
     }
 
+    if (options.getPriority() != null) {
+      builder.setPriority(options.getPriority());
+    }
+
     Span span = null;
     if (this.tracer != null) {
       span = this.tracer.spanBuilder("create_orchestration:" + orchestratorName)
