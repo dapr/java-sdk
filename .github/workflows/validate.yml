@@ -148,6 +148,7 @@ jobs:
             (cd examples && mm.py ./src/main/java/io/dapr/examples/tracing/README.md)
             (cd examples && mm.py ./src/main/java/io/dapr/examples/exception/README.md)
             (cd examples && mm.py ./src/main/java/io/dapr/examples/state/README.md)
+            (cd examples && mm.py ./src/main/java/io/dapr/examples/async/README.md)
             (cd examples && mm.py ./src/main/java/io/dapr/examples/pubsub/README.md)
             (cd examples && mm.py ./src/main/java/io/dapr/examples/bindings/http/README.md)
             (cd examples && mm.py ./src/main/java/io/dapr/examples/secrets/README.md)

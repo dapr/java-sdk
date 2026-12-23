@@ -223,6 +223,7 @@ Try the following examples to learn more about Dapr's Java SDK:
 * [Invoking a Http service](./examples/src/main/java/io/dapr/examples/invoke/http)
 * [Invoking a Grpc service](./examples/src/main/java/io/dapr/examples/invoke/grpc)
 * [State management](./examples/src/main/java/io/dapr/examples/state)
+* [Async client with CompletableFuture](./examples/src/main/java/io/dapr/examples/async)
 * [PubSub with subscriber](./examples/src/main/java/io/dapr/examples/pubsub/)
 * [PubSub with streaming subscription](./examples/src/main/java/io/dapr/examples/pubsub/stream/)
 * [Binding with input over Http](./examples/src/main/java/io/dapr/examples/bindings/http)
