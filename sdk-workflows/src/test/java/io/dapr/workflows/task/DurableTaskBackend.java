@@ -49,12 +49,14 @@ final class DurableTaskBackend implements AutoCloseable {
     String image = System.getProperty("durabletask.backend.image", "").trim();
     diagnostic("suite=" + suite + " label=" + OWNER_LABEL + "=" + owner);
     diagnostic("source=" + System.getProperty("durabletask.backend.source", "not supplied") + " image=" + image);
+
     try {
       if (!image.matches("sha256:[0-9a-f]{64}")) {
         throw new IllegalStateException("Set -Ddurabletask.backend.image to the local image ID returned by "
             + "docker build -q ./durabletask-sidecar. No external backend or backend image pull is used.");
       }
       String actualImage = DockerClientFactory.instance().client().inspectImageCmd(image).exec().getId();
+
       if (!image.equals(actualImage)) {
         throw new IllegalStateException("Backend image identity mismatch: " + actualImage);
       }
@@ -88,6 +90,7 @@ final class DurableTaskBackend implements AutoCloseable {
           + this.container.getHost() + ":" + this.container.getMappedPort(GRPC_PORT));
     } catch (RuntimeException | Error failure) {
       diagnostic("startup failed: " + failure);
+
       try {
         close();
       } catch (RuntimeException | Error cleanupFailure) {
@@ -114,6 +117,7 @@ final class DurableTaskBackend implements AutoCloseable {
     // Shut every channel down even if waiting for one of them fails.
     this.channels.forEach(ManagedChannel::shutdownNow);
     RuntimeException failure = null;
+
     for (ManagedChannel channel : this.channels) {
       try {
         closeChannel(channel);
@@ -126,6 +130,7 @@ final class DurableTaskBackend implements AutoCloseable {
       }
     }
     this.channels.clear();
+
     if (failure != null) {
       throw failure;
     }
@@ -171,6 +176,7 @@ final class DurableTaskBackend implements AutoCloseable {
 
   private static void closeChannel(ManagedChannel channel) {
     channel.shutdownNow();
+
     try {
       if (!channel.awaitTermination(5, TimeUnit.SECONDS)) {
         throw new IllegalStateException("Durable Task backend channel did not terminate");
@@ -188,6 +194,7 @@ final class DurableTaskBackend implements AutoCloseable {
           .forAddress(this.waitStrategyTarget.getHost(), this.waitStrategyTarget.getMappedPort(GRPC_PORT))
           .usePlaintext()
           .build();
+
       try {
         TaskHubSidecarServiceGrpc.newBlockingStub(channel)
             .withWaitForReady()
