@@ -16,7 +16,6 @@ import io.dapr.workflows.WorkflowTaskOptions;
 import io.dapr.workflows.WorkflowTaskRetryPolicy;
 import io.dapr.workflows.client.WorkflowRuntimeStatus;
 import io.dapr.workflows.task.client.DurableTaskClient;
-import io.dapr.workflows.task.client.DurableTaskGrpcClientBuilder;
 import io.dapr.workflows.task.client.NewOrchestrationInstanceOptions;
 import io.dapr.workflows.task.client.OrchestrationMetadata;
 import io.dapr.workflows.task.client.PurgeInstanceCriteria;
@@ -66,9 +65,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * These integration tests are designed to exercise the core, high-level features of
  * the Durable Task programming model.
  * <p/>
- * These tests currently require a sidecar process to be
- * running on the local machine (the sidecar is what accepts the client operations and
- * sends invocation instructions to the DurableTaskWorker).
+ * These tests own a Durable Task backend container created from the local image supplied
+ * through the durabletask.backend.image system property.
  */
 @Tag("integration")
 public class DurableTaskClientIT extends IntegrationTestBase {
@@ -85,7 +83,7 @@ public class DurableTaskClientIT extends IntegrationTestBase {
             .addOrchestrator(orchestratorName, ctx -> ctx.complete(ctx.getInput(String.class)))
             .buildAndStart();
 
-    DurableTaskClient client = new DurableTaskGrpcClientBuilder().build();
+    DurableTaskClient client = createClient();
     try (worker; client) {
       String instanceId = client.scheduleNewOrchestrationInstance(orchestratorName, input);
       OrchestrationMetadata instance = client.waitForInstanceCompletion(
@@ -114,7 +112,7 @@ public class DurableTaskClientIT extends IntegrationTestBase {
             })
             .buildAndStart();
 
-    DurableTaskClient client = new DurableTaskGrpcClientBuilder().build();
+    DurableTaskClient client = createClient();
     try (worker; client) {
       String instanceId = client.scheduleNewOrchestrationInstance(orchestratorName);
       Duration timeout = delay.plus(defaultTimeout);
@@ -160,7 +158,7 @@ public class DurableTaskClientIT extends IntegrationTestBase {
             })
             .buildAndStart();
 
-    DurableTaskClient client = new DurableTaskGrpcClientBuilder().build();
+    DurableTaskClient client = createClient();
     try (worker; client) {
       String instanceId = client.scheduleNewOrchestrationInstance(orchestratorName);
       Duration timeout = delay.plus(defaultTimeout);
@@ -212,7 +210,7 @@ public class DurableTaskClientIT extends IntegrationTestBase {
             })
             .buildAndStart();
 
-    DurableTaskClient client = new DurableTaskGrpcClientBuilder().build();
+    DurableTaskClient client = createClient();
     try (worker; client) {
       String instanceId = client.scheduleNewOrchestrationInstance(orchestratorName);
       Duration timeout = delay.plus(defaultTimeout);
@@ -263,7 +261,7 @@ public class DurableTaskClientIT extends IntegrationTestBase {
             .setMaximumTimerInterval(Duration.ofSeconds(3))
             .buildAndStart();
 
-    DurableTaskClient client = new DurableTaskGrpcClientBuilder().build();
+    DurableTaskClient client = createClient();
     try (worker; client) {
       String instanceId = client.scheduleNewOrchestrationInstance(orchestratorName);
       Duration timeout = delay.plus(defaultTimeout);
@@ -311,7 +309,7 @@ public class DurableTaskClientIT extends IntegrationTestBase {
               }
             }).setMaximumTimerInterval(Duration.ofSeconds(3)).buildAndStart();
 
-    DurableTaskClient client = new DurableTaskGrpcClientBuilder().build();
+    DurableTaskClient client = createClient();
     try (worker; client) {
       String instanceId = client.scheduleNewOrchestrationInstance(orchestratorName);
       client.raiseEvent(instanceId, externalEventActivityName, "Hello world");
@@ -349,7 +347,7 @@ public class DurableTaskClientIT extends IntegrationTestBase {
               }
             }).setMaximumTimerInterval(Duration.ofSeconds(3)).buildAndStart();
 
-    DurableTaskClient client = new DurableTaskGrpcClientBuilder().build();
+    DurableTaskClient client = createClient();
     try (worker; client) {
       String instanceId = client.scheduleNewOrchestrationInstance(orchestratorName);
       OrchestrationMetadata instance = client.waitForInstanceCompletion(instanceId, defaultTimeout, true);
@@ -394,7 +392,7 @@ public class DurableTaskClientIT extends IntegrationTestBase {
             .setMaximumTimerInterval(Duration.ofSeconds(3))
             .buildAndStart();
 
-    DurableTaskClient client = new DurableTaskGrpcClientBuilder().build();
+    DurableTaskClient client = createClient();
     try (worker; client) {
       String instanceId = client.scheduleNewOrchestrationInstance(orchestratorName);
       Duration timeout = delay.plus(defaultTimeout);
@@ -427,7 +425,7 @@ public class DurableTaskClientIT extends IntegrationTestBase {
             .addOrchestrator(orchestratorName, ctx -> ctx.createTimer(zonedDateTime).await())
             .buildAndStart();
 
-    DurableTaskClient client = new DurableTaskGrpcClientBuilder().build();
+    DurableTaskClient client = createClient();
     try (worker; client) {
       String instanceId = client.scheduleNewOrchestrationInstance(orchestratorName);
       Duration timeout = delay.plus(defaultTimeout);
@@ -452,7 +450,7 @@ public class DurableTaskClientIT extends IntegrationTestBase {
             .addOrchestrator(orchestratorName, ctx -> ctx.createTimer(zonedDateTime).await())
             .buildAndStart();
 
-    DurableTaskClient client = new DurableTaskGrpcClientBuilder().build();
+    DurableTaskClient client = createClient();
     try (worker; client) {
       String instanceId = client.scheduleNewOrchestrationInstance(orchestratorName);
       Duration timeout = delay.plus(defaultTimeout);
@@ -482,7 +480,7 @@ public class DurableTaskClientIT extends IntegrationTestBase {
             })
             .buildAndStart();
 
-    DurableTaskClient client = new DurableTaskGrpcClientBuilder().build();
+    DurableTaskClient client = createClient();
     try (worker; client) {
       String instanceId = client.scheduleNewOrchestrationInstance(orchestratorName);
       OrchestrationMetadata instance = client.waitForInstanceCompletion(
@@ -519,7 +517,7 @@ public class DurableTaskClientIT extends IntegrationTestBase {
             })
             .buildAndStart();
 
-    DurableTaskClient client = new DurableTaskGrpcClientBuilder().build();
+    DurableTaskClient client = createClient();
     try (worker; client) {
       String instanceId = client.scheduleNewOrchestrationInstance(orchestratorName, input);
       OrchestrationMetadata instance = client.waitForInstanceCompletion(
@@ -564,7 +562,7 @@ public class DurableTaskClientIT extends IntegrationTestBase {
             })
             .buildAndStart();
 
-    DurableTaskClient client = new DurableTaskGrpcClientBuilder().build();
+    DurableTaskClient client = createClient();
     try (worker; client) {
       String instanceId = client.scheduleNewOrchestrationInstance(orchestratorName);
       OrchestrationMetadata instance = client.waitForInstanceCompletion(instanceId, defaultTimeout, true);
@@ -591,7 +589,7 @@ public class DurableTaskClientIT extends IntegrationTestBase {
             .addActivity(plusOneActivityName, ctx -> ctx.getInput(int.class) + 1)
             .buildAndStart();
 
-    DurableTaskClient client = new DurableTaskGrpcClientBuilder().build();
+    DurableTaskClient client = createClient();
     try (worker; client) {
       String instanceId = client.scheduleNewOrchestrationInstance(orchestratorName, 0);
       OrchestrationMetadata instance = client.waitForInstanceCompletion(instanceId, defaultTimeout, true);
@@ -612,7 +610,7 @@ public class DurableTaskClientIT extends IntegrationTestBase {
       }
       ctx.complete(result);
     }).buildAndStart();
-    DurableTaskClient client = new DurableTaskGrpcClientBuilder().build();
+    DurableTaskClient client = createClient();
     try (worker; client) {
       String instanceId = client.scheduleNewOrchestrationInstance(orchestratorName, 1);
       OrchestrationMetadata instance = client.waitForInstanceCompletion(instanceId, defaultTimeout, true);
@@ -642,7 +640,7 @@ public class DurableTaskClientIT extends IntegrationTestBase {
             .addActivity(activityName, ctx -> ctx.getInput(int.class) + 1)
             .buildAndStart();
 
-    DurableTaskClient client = new DurableTaskGrpcClientBuilder().build();
+    DurableTaskClient client = createClient();
     try (worker; client) {
       String instanceId = client.scheduleNewOrchestrationInstance(parentOrchestratorName, 10);
       OrchestrationMetadata instance = client.waitForInstanceCompletion(instanceId, defaultTimeout, true);
@@ -675,7 +673,7 @@ public class DurableTaskClientIT extends IntegrationTestBase {
             .addActivity(activityName, ctx -> ctx.getInput(int.class) * 2)
             .buildAndStart();
 
-    DurableTaskClient client = new DurableTaskGrpcClientBuilder().build();
+    DurableTaskClient client = createClient();
     try (worker; client) {
       // input=3 -> leaf doubles to 6 -> parent doubles to 12
       String instanceId = client.scheduleNewOrchestrationInstance(orchestratorName, 3);
@@ -715,7 +713,7 @@ public class DurableTaskClientIT extends IntegrationTestBase {
             })
             .buildAndStart();
 
-    DurableTaskClient client = new DurableTaskGrpcClientBuilder().build();
+    DurableTaskClient client = createClient();
     try (worker; client) {
       String instanceId = client.scheduleNewOrchestrationInstance(parentOrchestratorName, 0);
       OrchestrationMetadata instance = client.waitForInstanceCompletion(instanceId, defaultTimeout, true);
@@ -744,7 +742,7 @@ public class DurableTaskClientIT extends IntegrationTestBase {
             })
             .buildAndStart();
 
-    DurableTaskClient client = new DurableTaskGrpcClientBuilder().build();
+    DurableTaskClient client = createClient();
     try (worker; client) {
       String instanceId = client.scheduleNewOrchestrationInstance(parentOrchestratorName, "test");
       OrchestrationMetadata instance = client.waitForInstanceCompletion(instanceId, defaultTimeout, true);
@@ -767,7 +765,7 @@ public class DurableTaskClientIT extends IntegrationTestBase {
         ctx.complete(input);
       }
     }).buildAndStart();
-    DurableTaskClient client = new DurableTaskGrpcClientBuilder().build();
+    DurableTaskClient client = createClient();
     try (worker; client) {
       String instanceId = client.scheduleNewOrchestrationInstance(orchestratorName, 1);
       OrchestrationMetadata instance = client.waitForInstanceCompletion(instanceId, defaultTimeout, true);
@@ -793,7 +791,7 @@ public class DurableTaskClientIT extends IntegrationTestBase {
         ctx.complete(receivedEventCount);
       }
     }).buildAndStart();
-    DurableTaskClient client = new DurableTaskGrpcClientBuilder().build();
+    DurableTaskClient client = createClient();
     try (worker; client) {
       String instanceId = client.scheduleNewOrchestrationInstance(orchestratorName, 0);
 
@@ -817,7 +815,7 @@ public class DurableTaskClientIT extends IntegrationTestBase {
             .addOrchestrator(orchestratorName, ctx -> ctx.createTimer(delay).await())
             .buildAndStart();
 
-    DurableTaskClient client = new DurableTaskGrpcClientBuilder().build();
+    DurableTaskClient client = createClient();
     try (worker; client) {
       String instanceId = client.scheduleNewOrchestrationInstance(orchestratorName);
       String expectOutput = "I'll be back.";
@@ -841,7 +839,7 @@ public class DurableTaskClientIT extends IntegrationTestBase {
             .addOrchestrator(orchestratorName, ctx -> ctx.createTimer(delay).await())
             .buildAndStart();
 
-    DurableTaskClient client = new DurableTaskGrpcClientBuilder().build();
+    DurableTaskClient client = createClient();
     try (worker; client) {
       String instanceId = client.scheduleNewOrchestrationInstance(orchestratorName, "RestartTest");
       client.waitForInstanceCompletion(instanceId, defaultTimeout, true);
@@ -868,7 +866,7 @@ public class DurableTaskClientIT extends IntegrationTestBase {
             .addOrchestrator(orchestratorName, ctx -> ctx.createTimer(delay).await())
             .buildAndStart();
 
-    DurableTaskClient client = new DurableTaskGrpcClientBuilder().build();
+    DurableTaskClient client = createClient();
     try (worker; client) {
       client.scheduleNewOrchestrationInstance(orchestratorName, "RestartTest");
 
@@ -895,7 +893,7 @@ public class DurableTaskClientIT extends IntegrationTestBase {
             })
             .buildAndStart();
 
-    DurableTaskClient client = new DurableTaskGrpcClientBuilder().build();
+    DurableTaskClient client = createClient();
     try (worker; client) {
       String instanceId = client.scheduleNewOrchestrationInstance(orchestratorName);
       client.suspendInstance(instanceId);
@@ -935,7 +933,7 @@ public class DurableTaskClientIT extends IntegrationTestBase {
             })
             .buildAndStart();
 
-    DurableTaskClient client = new DurableTaskGrpcClientBuilder().build();
+    DurableTaskClient client = createClient();
     try (worker; client) {
       String instanceId = client.scheduleNewOrchestrationInstance(orchestratorName);
       String suspendReason = "Suspend for testing.";
@@ -970,7 +968,7 @@ public class DurableTaskClientIT extends IntegrationTestBase {
             .addActivity(activityName, ctx -> ctx.getInput(Object.class).toString())
             .buildAndStart();
 
-    DurableTaskClient client = new DurableTaskGrpcClientBuilder().build();
+    DurableTaskClient client = createClient();
     try (worker; client) {
       String instanceId = client.scheduleNewOrchestrationInstance(orchestratorName, 0);
       OrchestrationMetadata instance = client.waitForInstanceCompletion(instanceId, defaultTimeout, true);
@@ -1012,7 +1010,7 @@ public class DurableTaskClientIT extends IntegrationTestBase {
             })
             .buildAndStart();
 
-    DurableTaskClient client = new DurableTaskGrpcClientBuilder().build();
+    DurableTaskClient client = createClient();
     try (worker; client) {
       String instanceId = client.scheduleNewOrchestrationInstance(orchestratorName);
 
@@ -1046,7 +1044,7 @@ public class DurableTaskClientIT extends IntegrationTestBase {
             })
             .buildAndStart();
 
-    DurableTaskClient client = new DurableTaskGrpcClientBuilder().build();
+    DurableTaskClient client = createClient();
     try (worker; client) {
       String instanceId = client.scheduleNewOrchestrationInstance(orchestratorName);
 
@@ -1080,7 +1078,7 @@ public class DurableTaskClientIT extends IntegrationTestBase {
             })
             .buildAndStart();
 
-    DurableTaskClient client = new DurableTaskGrpcClientBuilder().build();
+    DurableTaskClient client = createClient();
     try (worker; client) {
       String instanceId = client.scheduleNewOrchestrationInstance(orchestratorName);
 
@@ -1113,7 +1111,7 @@ public class DurableTaskClientIT extends IntegrationTestBase {
             })
             .buildAndStart();
 
-    DurableTaskClient client = new DurableTaskGrpcClientBuilder().build();
+    DurableTaskClient client = createClient();
     try (worker; client) {
       String instanceId = client.scheduleNewOrchestrationInstance(orchestratorName);
 
@@ -1144,7 +1142,7 @@ public class DurableTaskClientIT extends IntegrationTestBase {
             .addActivity(plusOneActivityName, ctx -> ctx.getInput(int.class) + 1)
             .buildAndStart();
 
-    DurableTaskClient client = new DurableTaskGrpcClientBuilder().build();
+    DurableTaskClient client = createClient();
     try (worker; client) {
       String instanceId = client.scheduleNewOrchestrationInstance(orchestratorName, 0);
       OrchestrationMetadata metadata = client.waitForInstanceCompletion(instanceId, defaultTimeout, true);
@@ -1191,7 +1189,7 @@ public class DurableTaskClientIT extends IntegrationTestBase {
             .addOrchestrator(terminate, ctx -> ctx.createTimer(delay).await())
             .buildAndStart();
 
-    DurableTaskClient client = new DurableTaskGrpcClientBuilder().build();
+    DurableTaskClient client = createClient();
     try (worker; client) {
       Instant startTime = Instant.now();
 
@@ -1283,7 +1281,7 @@ public class DurableTaskClientIT extends IntegrationTestBase {
             .addActivity(plusTwo, ctx -> ctx.getInput(int.class) + 2)
             .buildAndStart();
 
-    DurableTaskClient client = new DurableTaskGrpcClientBuilder().build();
+    DurableTaskClient client = createClient();
     try (worker; client) {
       Instant startTime = Instant.now();
 
@@ -1321,7 +1319,7 @@ public class DurableTaskClientIT extends IntegrationTestBase {
             .addOrchestrator(orchestratorName, ctx -> ctx.complete(null))
             .buildAndStart();
 
-    DurableTaskClient client = new DurableTaskGrpcClientBuilder().build();
+    DurableTaskClient client = createClient();
     try (worker; client) {
       // Schedule the instance with a start time in the future so it is created (and therefore
       // guaranteed to exist) but stays in the "Pending" state: the sidecar does not dispatch a
@@ -1363,7 +1361,7 @@ public class DurableTaskClientIT extends IntegrationTestBase {
             })
             .buildAndStart();
 
-    DurableTaskClient client = new DurableTaskGrpcClientBuilder().build();
+    DurableTaskClient client = createClient();
     try (worker; client) {
       String instanceId = client.scheduleNewOrchestrationInstance(orchestratorName, 0);
       assertThrows(TimeoutException.class, () -> client.waitForInstanceCompletion(instanceId, Duration.ofSeconds(2), false));
@@ -1402,7 +1400,7 @@ public class DurableTaskClientIT extends IntegrationTestBase {
             .addActivity(activityName, ctx -> count / ctx.getInput(Integer.class))
             .buildAndStart();
 
-    DurableTaskClient client = new DurableTaskGrpcClientBuilder().build();
+    DurableTaskClient client = createClient();
     try (worker; client) {
       String instanceId = client.scheduleNewOrchestrationInstance(orchestratorName, 0);
       OrchestrationMetadata instance = client.waitForInstanceCompletion(instanceId, defaultTimeout, true);
@@ -1445,7 +1443,7 @@ public class DurableTaskClientIT extends IntegrationTestBase {
             })
             .buildAndStart();
 
-    DurableTaskClient client = new DurableTaskGrpcClientBuilder().build();
+    DurableTaskClient client = createClient();
     try (worker; client) {
       String instanceId = client.scheduleNewOrchestrationInstance(orchestratorName, input);
       OrchestrationMetadata instance = client.waitForInstanceCompletion(
@@ -1480,7 +1478,7 @@ public class DurableTaskClientIT extends IntegrationTestBase {
         ctx.complete(receivedEventCount);
       }
     }).buildAndStart();
-    DurableTaskClient client = new DurableTaskGrpcClientBuilder().build();
+    DurableTaskClient client = createClient();
     try (worker; client) {
       String instanceId = client.scheduleNewOrchestrationInstance(orchestratorName, 0);
 
@@ -1534,7 +1532,7 @@ public class DurableTaskClientIT extends IntegrationTestBase {
             })
             .buildAndStart();
 
-    DurableTaskClient client = new DurableTaskGrpcClientBuilder().build();
+    DurableTaskClient client = createClient();
     try (worker; client) {
       String instanceId = client.scheduleNewOrchestrationInstance(orchestratorName, 0);
       OrchestrationMetadata instance = client.waitForInstanceCompletion(instanceId, defaultTimeout, true);
@@ -1602,7 +1600,7 @@ public class DurableTaskClientIT extends IntegrationTestBase {
             })
             .buildAndStart();
 
-    DurableTaskClient client = new DurableTaskGrpcClientBuilder().build();
+    DurableTaskClient client = createClient();
     try (worker; client) {
       String instanceId = client.scheduleNewOrchestrationInstance(orchestratorName, 0);
       OrchestrationMetadata instance = client.waitForInstanceCompletion(instanceId, defaultTimeout, true);
@@ -1652,7 +1650,7 @@ public class DurableTaskClientIT extends IntegrationTestBase {
             })
             .buildAndStart();
 
-    DurableTaskClient client = new DurableTaskGrpcClientBuilder().build();
+    DurableTaskClient client = createClient();
     try (worker; client) {
       String instanceId = client.scheduleNewOrchestrationInstance(orchestratorName, 0);
       OrchestrationMetadata instance = client.waitForInstanceCompletion(instanceId, defaultTimeout, true);
@@ -1700,7 +1698,7 @@ public class DurableTaskClientIT extends IntegrationTestBase {
               return ctx.getInput(UUID.class);
             })
             .buildAndStart();
-    DurableTaskClient client = new DurableTaskGrpcClientBuilder().build();
+    DurableTaskClient client = createClient();
 
     try (worker; client) {
       String instanceId = client.scheduleNewOrchestrationInstance(orchestratorName);
@@ -1745,7 +1743,7 @@ public class DurableTaskClientIT extends IntegrationTestBase {
               return null;
             })
             .buildAndStart();
-    DurableTaskClient client = new DurableTaskGrpcClientBuilder().build();
+    DurableTaskClient client = createClient();
 
     try (worker; client) {
       String instanceId = client.scheduleNewOrchestrationInstance(orchestratorName);
@@ -1760,5 +1758,4 @@ public class DurableTaskClientIT extends IntegrationTestBase {
 
   }
 }
-
 
