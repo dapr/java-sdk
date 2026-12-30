@@ -13,6 +13,8 @@ limitations under the License.
 
 package io.dapr.workflows.client;
 
+import io.dapr.workflows.PriorityLevel;
+
 import java.time.Instant;
 
 /**
@@ -26,6 +28,8 @@ public class NewWorkflowOptions {
   private Instant startTime;
   private boolean enforceUniqueInstanceId;
   private String appId;
+  private WorkflowOrdering ordering;
+  private PriorityLevel priority;
 
   /**
    * Sets the version of the workflow to start.
@@ -115,6 +119,34 @@ public class NewWorkflowOptions {
   }
 
   /**
+   * Sets the {@link WorkflowOrdering} of the new workflow.
+   *
+   * @param ordering the ordering of the new workflow
+   * @return this {@link NewWorkflowOptions} object
+   */
+  public NewWorkflowOptions setOrdering(WorkflowOrdering ordering) {
+    this.ordering = ordering;
+    return this;
+  }
+
+  /**
+   * Sets the priority level of the new workflow.
+   *
+   * <p>The workflow's activities and child workflows run at this level unless their call sets another. A Dapr
+   * Configuration entry for the workflow's name wins over it, and without either the Configuration's default
+   * applies.
+   *
+   * <p>Needs Dapr 1.20 or later. An older runtime ignores it.
+   *
+   * @param priority the priority level, or null to leave it unset
+   * @return this {@link NewWorkflowOptions} object
+   */
+  public NewWorkflowOptions setPriority(PriorityLevel priority) {
+    this.priority = priority;
+    return this;
+  }
+
+  /**
    * Gets the user-specified version of the new workflow.
    *
    * @return the user-specified version of the new workflow.
@@ -167,6 +199,24 @@ public class NewWorkflowOptions {
    */
   public String getAppId() {
     return this.appId;
+  }
+
+  /**
+   * Gets the ordering of the new workflow.
+   *
+   * @return the ordering of the new workflow, or null when it is unordered.
+   */
+  public WorkflowOrdering getOrdering() {
+    return this.ordering;
+  }
+
+  /**
+   * Gets the priority level of the new workflow.
+   *
+   * @return the priority level, or null when none was set.
+   */
+  public PriorityLevel getPriority() {
+    return this.priority;
   }
 
 }

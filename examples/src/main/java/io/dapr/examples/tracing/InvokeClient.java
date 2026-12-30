@@ -20,9 +20,10 @@ import io.opentelemetry.api.trace.Span;
 import io.opentelemetry.api.trace.SpanKind;
 import io.opentelemetry.api.trace.Tracer;
 import io.opentelemetry.context.Context;
-import io.opentelemetry.context.Scope;
 import io.opentelemetry.context.propagation.TextMapSetter;
 import io.opentelemetry.sdk.OpenTelemetrySdk;
+import reactor.core.publisher.Flux;
+import reactor.core.publisher.Mono;
 
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -52,46 +53,68 @@ public class InvokeClient {
   public static void main(String[] args) throws Exception {
     OpenTelemetrySdk openTelemetrySdk = OpenTelemetryConfig.createOpenTelemetry();
     Tracer tracer = openTelemetrySdk.getTracer(InvokeClient.class.getCanonicalName());
-    Span span = tracer.spanBuilder("Example's Main").setSpanKind(SpanKind.CLIENT).startSpan();
 
     int port = Properties.HTTP_PORT.get();
     String baseUrl = "http://localhost:" + port + "/v1.0/invoke/" + SERVICE_APP_ID + "/method/";
 
     HttpClient httpClient = HttpClient.newHttpClient();
 
-    for (String message : args) {
-      try (Scope scope = span.makeCurrent()) {
-        // Call proxy_echo
-        HttpRequest.Builder echoBuilder = HttpRequest.newBuilder()
-            .uri(URI.create(baseUrl + "proxy_echo"))
-            .POST(HttpRequest.BodyPublishers.ofString(message));
-        injectTraceContext(echoBuilder);
-        addDaprApiToken(echoBuilder);
-        HttpResponse<byte[]> echoResponse =
-            httpClient.send(echoBuilder.build(), HttpResponse.BodyHandlers.ofByteArray());
-        System.out.println(new String(echoResponse.body()));
+    // Mono.using() starts the parent span when the pipeline is subscribed to and ends it when
+    // the pipeline completes or fails, so the calls below run without blocking.
+    Mono.using(
+        () -> tracer.spanBuilder("Example's Main").setSpanKind(SpanKind.CLIENT).startSpan(),
+        span -> invokeServices(httpClient, baseUrl, Context.current().with(span), args),
+        Span::end)
+        // Only the entry point waits, so the program does not exit before the calls finish.
+        .block();
 
-        // Call proxy_sleep
-        HttpRequest.Builder sleepBuilder = HttpRequest.newBuilder()
-            .uri(URI.create(baseUrl + "proxy_sleep"))
-            .POST(HttpRequest.BodyPublishers.noBody());
-        injectTraceContext(sleepBuilder);
-        addDaprApiToken(sleepBuilder);
-        httpClient.send(sleepBuilder.build(), HttpResponse.BodyHandlers.discarding());
-      }
-    }
-
-    span.end();
     openTelemetrySdk.getSdkTracerProvider().shutdown();
     Validation.validate();
     System.out.println("Done");
     System.exit(0);
   }
 
-  private static void injectTraceContext(HttpRequest.Builder builder) {
+  /**
+   * Calls proxy_echo and then proxy_sleep for each message, one message after another.
+   *
+   * @param httpClient HTTP client used to call Dapr.
+   * @param baseUrl Dapr service invocation URL of the proxy service.
+   * @param tracingContext OpenTelemetry context holding the parent span. Reactor pipelines can
+   *                       switch threads, so it is passed explicitly instead of using
+   *                       Span.makeCurrent().
+   * @param messages Messages to send.
+   * @return A Mono that completes after the last call.
+   */
+  private static Mono<Void> invokeServices(
+      HttpClient httpClient, String baseUrl, Context tracingContext, String[] messages) {
+    return Flux.fromArray(messages)
+        .concatMap(message -> {
+          HttpRequest.Builder echoBuilder = HttpRequest.newBuilder()
+              .uri(URI.create(baseUrl + "proxy_echo"))
+              .POST(HttpRequest.BodyPublishers.ofString(message));
+          injectTraceContext(echoBuilder, tracingContext);
+          addDaprApiToken(echoBuilder);
+
+          HttpRequest.Builder sleepBuilder = HttpRequest.newBuilder()
+              .uri(URI.create(baseUrl + "proxy_sleep"))
+              .POST(HttpRequest.BodyPublishers.noBody());
+          injectTraceContext(sleepBuilder, tracingContext);
+          addDaprApiToken(sleepBuilder);
+
+          return Mono.fromFuture(() -> httpClient.sendAsync(
+                  echoBuilder.build(), HttpResponse.BodyHandlers.ofByteArray()))
+              .doOnNext(response -> System.out.println(new String(response.body())))
+              .then(Mono.fromFuture(() -> httpClient.sendAsync(
+                  sleepBuilder.build(), HttpResponse.BodyHandlers.discarding())))
+              .then();
+        })
+        .then();
+  }
+
+  private static void injectTraceContext(HttpRequest.Builder builder, Context context) {
     TextMapSetter<HttpRequest.Builder> setter = HttpRequest.Builder::header;
     GlobalOpenTelemetry.getPropagators().getTextMapPropagator()
-        .inject(Context.current(), builder, setter);
+        .inject(context, builder, setter);
   }
 
   private static void addDaprApiToken(HttpRequest.Builder builder) {

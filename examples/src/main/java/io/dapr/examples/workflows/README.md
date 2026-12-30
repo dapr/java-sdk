@@ -51,7 +51,7 @@ Those examples contain the following workflow patterns:
 2. [Fan-out/Fan-in Pattern](#fan-outfan-in-pattern)
 3. [Continue As New Pattern](#continue-as-new-pattern)
 4. [External Event Pattern](#external-event-pattern)
-5. [Child-workflow Pattern](#child-workflow-pattern)
+5. [Child-workflow Pattern](#child-workflow-pattern) and [Detached Workflow Pattern](#detached-workflow-pattern)
 6. [Compensation Pattern](#compensation-pattern)
 7. [Multi-App Pattern](#multi-app-pattern)
 
@@ -560,6 +560,84 @@ The log from client:
 Started a new child-workflow model workflow with instance ID: c2fb9c83-435b-4b55-bdf1-833b39366cfb
 workflow instance with ID: c2fb9c83-435b-4b55-bdf1-833b39366cfb completed with result: !wolfkroW rpaD olleH
 ```
+
+### Detached Workflow Pattern
+A detached workflow is a new top-level workflow with no link back to the workflow that scheduled it. The call returns the new instance ID right away, there is no task to await, and neither the result nor a failure flows back.
+
+The `DemoParentWorkflow` class schedules the detached workflow `DemoDetachedWorkflow` and completes with its instance ID. See the code snippet below:
+```java
+public class DemoParentWorkflow implements Workflow {
+  @Override
+  public WorkflowStub create() {
+    return ctx -> {
+      ctx.getLogger().info("Starting Workflow: " + ctx.getName());
+
+      String detachedInstanceId =
+          ctx.scheduleNewDetachedWorkflow(DemoDetachedWorkflow.class.getName(), "order-1234");
+
+      ctx.getLogger().info("Scheduled detached workflow with instance ID: " + detachedInstanceId);
+      ctx.complete(detachedInstanceId);
+    };
+  }
+}
+```
+
+When no instance ID is passed, one of the form `<caller instance ID>-<n>` is generated. When the call is replayed, including after a rerun of the caller, it returns the instance ID recorded in the workflow history, so the detached workflow is not scheduled twice.
+
+Start the workflow and client using the following commands:
+
+<!-- STEP
+name: Run Detached Workflow worker
+match_order: none
+output_match_mode: substring
+expected_stdout_lines:
+  - "Scheduled detached workflow with instance ID"
+  - "Detached workflow received input: order-1234"
+background: true
+timeout_seconds: 30
+-->
+
+```sh
+dapr run --app-id detachedworkflowworker --resources-path ./components/workflows --dapr-grpc-port 50008 -- java -jar target/dapr-java-sdk-examples-exec.jar io.dapr.examples.workflows.detached.DemoDetachedWorkflowWorker 50008
+```
+
+<!-- END_STEP -->
+
+<!-- STEP
+name: Execute Detached Workflow client
+match_order: none
+output_match_mode: substring
+expected_stdout_lines:
+  - "completed with result: audit completed for order-1234"
+timeout_seconds: 30
+-->
+```sh
+java -jar target/dapr-java-sdk-examples-exec.jar io.dapr.examples.workflows.detached.DemoDetachedWorkflowClient 50008
+dapr stop --app-id detachedworkflowworker
+```
+
+<!-- END_STEP -->
+
+### Priority (documentation only)
+
+When the runtime has more workflow work waiting than free slots, work at a higher priority level runs first. The levels of `PriorityLevel` are, from the highest, `CRITICAL`, `HIGH`, `NORMAL`, `LOW` and `BACKGROUND`. Set one when starting a workflow, and on each activity, child workflow or detached workflow call:
+
+```java
+client.scheduleNewWorkflow(OrderWorkflow.class.getName(), new NewWorkflowOptions()
+    .setInput(order)
+    .setPriority(PriorityLevel.HIGH));
+```
+
+```java
+ctx.callActivity(ChargeCard.class.getName(), order,
+    WorkflowTaskOptions.withPriority(PriorityLevel.CRITICAL), Void.class).await();
+ctx.callChildWorkflow(ShipOrder.class.getName(), order, null,
+    WorkflowTaskOptions.builder().appID("shipping").priority(PriorityLevel.HIGH).build(), Void.class).await();
+ctx.scheduleNewDetachedWorkflow(AuditOrder.class.getName(), order, null, null,
+    WorkflowTaskOptions.withPriority(PriorityLevel.LOW));
+```
+
+An activity or child workflow called without a level runs at the calling workflow's level. A detached workflow inherits nothing. A `priority` entry in the Dapr Configuration for the workflow or activity name wins over the level set in code, and the fairness weight comes only from that Configuration. Priority needs Dapr 1.20 or later; an older runtime ignores it. The level changes only the order in which waiting work runs, not what a workflow prints, so this section has no runnable steps.
 
 ### Compensation Pattern
 The compensation pattern is used to "undo" or "roll back" previously completed steps if a later step fails. This pattern is particularly useful in scenarios where you need to ensure that all resources are properly cleaned up even if the process fails.

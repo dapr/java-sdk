@@ -42,6 +42,7 @@ import io.dapr.client.domain.SubscriptionMetadata;
 import io.dapr.client.domain.TransactionalStateOperation;
 import io.dapr.client.domain.UnsubscribeConfigurationRequest;
 import io.dapr.client.domain.UnsubscribeConfigurationResponse;
+import io.dapr.exceptions.DaprException;
 import io.dapr.serializer.DaprObjectSerializer;
 import io.dapr.serializer.DefaultObjectSerializer;
 import io.dapr.utils.TypeRef;
@@ -583,6 +584,64 @@ public class DaprClientGrpcTest {
     client.invokeBinding("BindingName", "MyOperation", event);
     // Do not call block() on mono above, so nothing should happen.
     assertFalse(called.get());
+  }
+
+  @Test
+  public void invokeBindingNullDataTest() {
+    doAnswer((Answer<Void>) invocation -> {
+      StreamObserver<DaprBindingsProtos.InvokeBindingResponse> observer = (StreamObserver<DaprBindingsProtos.InvokeBindingResponse>) invocation.getArguments()[1];
+      observer.onNext(DaprBindingsProtos.InvokeBindingResponse.getDefaultInstance());
+      observer.onCompleted();
+      return null;
+    }).when(daprStub).invokeBinding(any(DaprBindingsProtos.InvokeBindingRequest.class), any());
+
+    client.invokeBinding(new InvokeBindingRequest("BindingName", "MyOperation"), null).block();
+
+    ArgumentCaptor<DaprBindingsProtos.InvokeBindingRequest> captor =
+        ArgumentCaptor.forClass(DaprBindingsProtos.InvokeBindingRequest.class);
+    verify(daprStub).invokeBinding(captor.capture(), any());
+    assertTrue(captor.getValue().getData().isEmpty());
+  }
+
+  @Test
+  public void invokeBindingErrorStatusCodeTest() {
+    DaprBindingsProtos.InvokeBindingResponse response = DaprBindingsProtos.InvokeBindingResponse.newBuilder()
+        .setData(ByteString.copyFromUtf8("bad request"))
+        .putMetadata("statusCode", "400")
+        .build();
+    doAnswer((Answer<Void>) invocation -> {
+      StreamObserver<DaprBindingsProtos.InvokeBindingResponse> observer = (StreamObserver<DaprBindingsProtos.InvokeBindingResponse>) invocation.getArguments()[1];
+      observer.onNext(response);
+      observer.onCompleted();
+      return null;
+    }).when(daprStub).invokeBinding(any(DaprBindingsProtos.InvokeBindingRequest.class), any());
+
+    Mono<String> result = client.invokeBinding("BindingName", "MyOperation", "request", String.class);
+
+    DaprException exception = assertThrows(DaprException.class, result::block);
+    assertEquals(400, exception.getHttpStatusCode());
+    assertArrayEquals("bad request".getBytes(StandardCharsets.UTF_8), exception.getPayload());
+  }
+
+  @Test
+  public void invokeBindingDeserializeExceptionTest() throws IOException {
+    DaprObjectSerializer mockSerializer = mock(DaprObjectSerializer.class);
+    client = new DaprClientImpl(channel, daprStub, daprHttp, mockSerializer, new DefaultObjectSerializer());
+    doAnswer((Answer<Void>) invocation -> {
+      StreamObserver<DaprBindingsProtos.InvokeBindingResponse> observer = (StreamObserver<DaprBindingsProtos.InvokeBindingResponse>) invocation.getArguments()[1];
+      observer.onNext(DaprBindingsProtos.InvokeBindingResponse.getDefaultInstance());
+      observer.onCompleted();
+      return null;
+    }).when(daprStub).invokeBinding(any(DaprBindingsProtos.InvokeBindingRequest.class), any());
+    when(mockSerializer.deserialize(any(), any(TypeRef.class))).thenThrow(IOException.class);
+
+    Mono<String> result = client.invokeBinding("BindingName", "MyOperation", "request", String.class);
+
+    assertThrowsDaprException(
+        IOException.class,
+        "UNKNOWN",
+        "UNKNOWN: ",
+        () -> result.block());
   }
 
   @Test

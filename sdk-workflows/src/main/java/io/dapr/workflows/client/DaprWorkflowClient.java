@@ -14,18 +14,17 @@ limitations under the License.
 package io.dapr.workflows.client;
 
 import io.dapr.config.Properties;
-import io.dapr.durabletask.DurableTaskClient;
-import io.dapr.durabletask.DurableTaskGrpcClientBuilder;
-import io.dapr.durabletask.NewOrchestrationInstanceOptions;
-import io.dapr.durabletask.OrchestrationMetadata;
-import io.dapr.durabletask.PurgeResult;
 import io.dapr.durabletask.implementation.protobuf.HistoryEvents.HistoryEvent;
 import io.dapr.durabletask.implementation.protobuf.OrchestratorService;
 import io.dapr.utils.NetworkUtils;
 import io.dapr.workflows.Workflow;
 import io.dapr.workflows.internal.ApiTokenClientInterceptor;
-import io.dapr.workflows.runtime.DefaultWorkflowInstanceStatus;
 import io.dapr.workflows.runtime.DefaultWorkflowState;
+import io.dapr.workflows.task.client.DurableTaskClient;
+import io.dapr.workflows.task.client.DurableTaskGrpcClientBuilder;
+import io.dapr.workflows.task.client.NewOrchestrationInstanceOptions;
+import io.dapr.workflows.task.client.OrchestrationMetadata;
+import io.dapr.workflows.task.client.PurgeResult;
 import io.grpc.ClientInterceptor;
 import io.grpc.ManagedChannel;
 import io.grpc.Status;
@@ -307,23 +306,6 @@ public class DaprWorkflowClient implements AutoCloseable {
    * @param getInputsAndOutputs <code>true</code> to fetch the workflow instance's
    *                            inputs, outputs, and custom status, or <code>false</code> to omit them
    * @return a metadata record that describes the workflow instance and it execution status, or a default instance
-   * @deprecated Use {@link #getWorkflowState(String, boolean)} instead.
-   */
-  @Nullable
-  @Deprecated(forRemoval = true)
-  public WorkflowInstanceStatus getInstanceState(String instanceId, boolean getInputsAndOutputs) {
-    OrchestrationMetadata metadata = this.innerClient.getInstanceMetadata(instanceId, getInputsAndOutputs);
-
-    return metadata == null ? null : new DefaultWorkflowInstanceStatus(metadata);
-  }
-
-  /**
-   * Fetches workflow instance metadata from the configured durable store.
-   *
-   * @param instanceId          the unique ID of the workflow instance to fetch
-   * @param getInputsAndOutputs <code>true</code> to fetch the workflow instance's
-   *                            inputs, outputs, and custom status, or <code>false</code> to omit them
-   * @return a metadata record that describes the workflow instance and it execution status, or a default instance
    */
   @Nullable
   public WorkflowState getWorkflowState(String instanceId, boolean getInputsAndOutputs) {
@@ -355,35 +337,6 @@ public class DaprWorkflowClient implements AutoCloseable {
 
     return metadata == null ? null : new DefaultWorkflowState(metadata);
   }
-
-  /**
-   * Waits for an workflow to start running and returns an
-   * {@link WorkflowInstanceStatus} object that contains metadata about the started
-   * instance and optionally its input, output, and custom status payloads.
-   *
-   * <p>A "started" workflow instance is any instance not in the Pending state.
-   *
-   * <p>If an workflow instance is already running when this method is called,
-   * the method will return immediately.
-   *
-   * @param instanceId          the unique ID of the workflow instance to wait for
-   * @param timeout             the amount of time to wait for the workflow instance to start
-   * @param getInputsAndOutputs true to fetch the workflow instance's
-   *                            inputs, outputs, and custom status, or false to omit them
-   * @return the workflow instance metadata or null if no such instance is found
-   * @throws TimeoutException when the workflow instance is not started within the specified amount of time
-   * @deprecated Use {@link #waitForWorkflowStart(String, Duration, boolean)} instead.
-   */
-  @Deprecated(forRemoval = true)
-  @Nullable
-  public WorkflowInstanceStatus waitForInstanceStart(String instanceId, Duration timeout, boolean getInputsAndOutputs)
-      throws TimeoutException {
-
-    OrchestrationMetadata metadata = this.innerClient.waitForInstanceStart(instanceId, timeout, getInputsAndOutputs);
-
-    return metadata == null ? null : new DefaultWorkflowInstanceStatus(metadata);
-  }
-
 
   /**
    * Waits for a workflow to start running and returns an
@@ -438,37 +391,6 @@ public class DaprWorkflowClient implements AutoCloseable {
 
     return metadata == null ? null : new DefaultWorkflowState(metadata);
   }
-
-  /**
-   * Waits for an workflow to complete and returns an {@link WorkflowInstanceStatus} object that contains
-   * metadata about the completed instance.
-   *
-   * <p>A "completed" workflow instance is any instance in one of the terminal states. For example, the
-   * Completed, Failed, or Terminated states.
-   *
-   * <p>Workflows are long-running and could take hours, days, or months before completing.
-   * Workflows can also be eternal, in which case they'll never complete unless terminated.
-   * In such cases, this call may block indefinitely, so care must be taken to ensure appropriate timeouts are used.
-   * If an workflow instance is already complete when this method is called, the method will return immediately.
-   *
-   * @param instanceId          the unique ID of the workflow instance to wait for
-   * @param timeout             the amount of time to wait for the workflow instance to complete
-   * @param getInputsAndOutputs true to fetch the workflow instance's inputs, outputs, and custom
-   *                            status, or false to omit them
-   * @return the workflow instance metadata or null if no such instance is found
-   * @throws TimeoutException when the workflow instance is not completed within the specified amount of time
-   * @deprecated Use {@link #waitForWorkflowCompletion(String, Duration, boolean)} instead.
-   */
-  @Nullable
-  @Deprecated(forRemoval = true)
-  public WorkflowInstanceStatus waitForInstanceCompletion(String instanceId, Duration timeout,
-                                                          boolean getInputsAndOutputs) throws TimeoutException {
-
-    OrchestrationMetadata metadata = this.innerClient.waitForInstanceCompletion(instanceId, timeout,
-        getInputsAndOutputs);
-    return metadata == null ? null : new DefaultWorkflowInstanceStatus(metadata);
-  }
-
 
   /**
    * Waits for an workflow to complete and returns an {@link WorkflowState} object that contains
@@ -555,24 +477,6 @@ public class DaprWorkflowClient implements AutoCloseable {
   }
 
   /**
-   * Purges workflow instance state from the workflow state store.
-   *
-   * @param workflowInstanceId The unique ID of the workflow instance to purge.
-   * @return Return true if the workflow state was found and purged successfully otherwise false.
-   * @deprecated Use {@link #purgeWorkflow(String)} instead.
-   */
-  @Deprecated(forRemoval = true)
-  public boolean purgeInstance(String workflowInstanceId) {
-    PurgeResult result = this.innerClient.purgeInstance(workflowInstanceId);
-
-    if (result != null) {
-      return result.getDeletedInstanceCount() > 0;
-    }
-
-    return false;
-  }
-
-  /**
    * Lists workflow instance IDs. Returns the first page with no size limit.
    *
    * @return a page of workflow instance IDs
@@ -590,11 +494,29 @@ public class DaprWorkflowClient implements AutoCloseable {
    * @return a page of workflow instance IDs and an optional continuation token for the next page
    */
   public WorkflowInstancePage listInstanceIds(@Nullable String continuationToken, @Nullable Integer pageSize) {
+    return this.listInstanceIds(continuationToken, pageSize, null);
+  }
+
+  /**
+   * Lists the IDs of the workflow instances whose ID starts with a prefix, with pagination.
+   *
+   * <p>The runs of a workflow schedule are the instances whose ID starts with {@code <schedule name>_}.
+   *
+   * <p>A Dapr runtime that predates the prefix filter ignores it and lists all instance IDs.
+   *
+   * @param continuationToken the continuation token from a previous call, or null for the first page
+   * @param pageSize          the maximum number of instance IDs to return, or null for no limit; must be
+   *                          greater than zero when set
+   * @param instanceIdPrefix  only instance IDs that start with this prefix are returned; null or empty for all
+   * @return a page of workflow instance IDs and an optional continuation token for the next page
+   */
+  public WorkflowInstancePage listInstanceIds(@Nullable String continuationToken, @Nullable Integer pageSize,
+      @Nullable String instanceIdPrefix) {
     if (pageSize != null && pageSize <= 0) {
       throw new IllegalArgumentException("pageSize must be greater than zero.");
     }
     OrchestratorService.ListInstanceIDsResponse response =
-        this.innerClient.listInstanceIds(continuationToken, pageSize);
+        this.innerClient.listInstanceIds(continuationToken, pageSize, instanceIdPrefix);
     return WorkflowClientConverter.toWorkflowInstancePage(response);
   }
 
@@ -650,6 +572,124 @@ public class DaprWorkflowClient implements AutoCloseable {
     }
     return this.innerClient.rerunWorkflowFromEvent(sourceInstanceId, eventId,
         options.getNewInstanceId(), options.getInput(), options.isOverwriteInput());
+  }
+
+  /**
+   * Creates a schedule that starts a workflow repeatedly.
+   *
+   * <p>The schedule uses the syntax of the Dapr Jobs API: a 6-field cron expression with seconds
+   * ({@code "0 30 9 * * MON"}), {@code "@every <duration>"} of at least one second, or one of {@code "@yearly"},
+   * {@code "@monthly"}, {@code "@weekly"}, {@code "@daily"} and {@code "@hourly"}. A {@code "CRON_TZ=<zone> "}
+   * prefix sets the time zone of a cron expression, which is UTC otherwise.
+   *
+   * <p>Each run is a new, detached workflow instance; see {@link WorkflowSchedule} for its instance ID. By default,
+   * a schedule catches up durably: every time it missed while the app was down starts its own run, one after
+   * another. {@link WorkflowScheduleOptions#setSkipMissed(boolean)} starts one run for the missed times instead.
+   *
+   * <p>The runtime reports errors as a {@link StatusRuntimeException}: INVALID_ARGUMENT for an invalid name,
+   * schedule or option, ALREADY_EXISTS when the name is taken and overwrite is not set, and UNIMPLEMENTED when the
+   * Dapr runtime does not support workflow schedules.
+   *
+   * @param name         the name of the schedule: 1 to 30 letters, digits or '-'
+   * @param workflowName the name of the workflow each run starts
+   * @param schedule     when runs start
+   * @param options      the options of the schedule; may be null
+   */
+  public void createWorkflowSchedule(String name, String workflowName, String schedule,
+      @Nullable WorkflowScheduleOptions options) {
+    requireNonEmpty(name, "name");
+    requireNonEmpty(workflowName, "workflowName");
+    requireNonEmpty(schedule, "schedule");
+    if (options == null) {
+      options = new WorkflowScheduleOptions();
+    }
+    this.innerClient.createWorkflowSchedule(
+        WorkflowClientConverter.toWorkflowScheduleProto(name, workflowName, schedule, options),
+        options.getInput(), options.isOverwrite());
+  }
+
+  /**
+   * Creates a schedule that starts a workflow repeatedly.
+   *
+   * <p>See {@link #createWorkflowSchedule(String, String, String, WorkflowScheduleOptions)}.
+   *
+   * @param <T>      any Workflow type
+   * @param name     the name of the schedule: 1 to 30 letters, digits or '-'
+   * @param clazz    Class extending Workflow that each run starts.
+   * @param schedule when runs start
+   * @param options  the options of the schedule; may be null
+   */
+  public <T extends Workflow> void createWorkflowSchedule(String name, Class<T> clazz, String schedule,
+      @Nullable WorkflowScheduleOptions options) {
+    this.createWorkflowSchedule(name, clazz.getCanonicalName(), schedule, options);
+  }
+
+  /**
+   * Gets a workflow schedule with its status, including how its last run stands.
+   *
+   * <p>A schedule that does not exist is reported as a {@link StatusRuntimeException} with status NOT_FOUND.
+   *
+   * @param name the name of the schedule
+   * @return the schedule
+   */
+  public WorkflowSchedule getWorkflowSchedule(String name) {
+    requireNonEmpty(name, "name");
+    return new WorkflowSchedule(this.innerClient.getWorkflowSchedule(name));
+  }
+
+  /**
+   * Lists the app's workflow schedules with their status. Returns the first page with no size limit.
+   *
+   * @return a page of workflow schedules
+   */
+  public WorkflowSchedulePage listWorkflowSchedules() {
+    return this.listWorkflowSchedules(null, null);
+  }
+
+  /**
+   * Lists the app's workflow schedules with their status, with pagination.
+   *
+   * <p>A page can hold fewer than pageSize schedules while more remain, so follow the continuation token until it
+   * is null rather than relying on the page length.
+   *
+   * @param continuationToken the continuation token from a previous call, or null for the first page
+   * @param pageSize          the maximum number of schedules to return, or null for no limit; must be
+   *                          greater than zero when set
+   * @return a page of workflow schedules and an optional continuation token for the next page
+   */
+  public WorkflowSchedulePage listWorkflowSchedules(@Nullable String continuationToken, @Nullable Integer pageSize) {
+    if (pageSize != null && pageSize <= 0) {
+      throw new IllegalArgumentException("pageSize must be greater than zero.");
+    }
+    return new WorkflowSchedulePage(this.innerClient.listWorkflowSchedules(continuationToken, pageSize));
+  }
+
+  /**
+   * Deletes a workflow schedule, so it starts no more runs. Runs it already started are not affected.
+   *
+   * <p>A schedule that does not exist is reported as a {@link StatusRuntimeException} with status NOT_FOUND.
+   *
+   * @param name the name of the schedule
+   */
+  public void deleteWorkflowSchedule(String name) {
+    requireNonEmpty(name, "name");
+    this.innerClient.deleteWorkflowSchedule(name);
+  }
+
+  /**
+   * Starts a run of a workflow schedule now, without changing when its next scheduled run is.
+   *
+   * <p>The run's instance ID is {@code <name>_<owner>_<trigger time>_manual}, with the trigger time in milliseconds,
+   * so triggers within the same millisecond start one run. A triggered run counts towards the schedule's repeats. A
+   * schedule that does not exist is reported as a {@link StatusRuntimeException} with status NOT_FOUND, and one that
+   * has completed, or whose target app has no workflow worker connected, with status FAILED_PRECONDITION.
+   *
+   * @param name the name of the schedule
+   * @return the instance ID of the run
+   */
+  public String triggerWorkflowSchedule(String name) {
+    requireNonEmpty(name, "name");
+    return this.innerClient.triggerWorkflowSchedule(name);
   }
 
   /**
@@ -768,6 +808,12 @@ public class DaprWorkflowClient implements AutoCloseable {
     return description != null && description.contains("an active workflow with ID");
   }
 
+  private static void requireNonEmpty(String value, String name) {
+    if (value == null || value.isEmpty()) {
+      throw new IllegalArgumentException(name + " must not be null or empty.");
+    }
+  }
+
   private static NewOrchestrationInstanceOptions fromNewWorkflowOptions(NewWorkflowOptions options) {
     NewOrchestrationInstanceOptions instanceOptions = new NewOrchestrationInstanceOptions();
 
@@ -790,6 +836,14 @@ public class DaprWorkflowClient implements AutoCloseable {
     instanceOptions.setEnforceUniqueInstanceId(options.isEnforceUniqueInstanceId());
     if (options.getAppId() != null) {
       instanceOptions.setAppID(options.getAppId());
+    }
+
+    if (options.getOrdering() != null) {
+      instanceOptions.setOrdering(options.getOrdering().toProto());
+    }
+
+    if (options.getPriority() != null) {
+      instanceOptions.setPriority(options.getPriority().toProto());
     }
 
     return instanceOptions;

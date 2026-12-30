@@ -44,24 +44,34 @@ import io.dapr.client.domain.EncryptRequestAlpha1;
 import io.dapr.client.domain.QueryStateItem;
 import io.dapr.client.domain.QueryStateRequest;
 import io.dapr.client.domain.QueryStateResponse;
+import io.dapr.client.domain.SetBinaryFileRequestAlpha1;
 import io.dapr.client.domain.SystemMessage;
 import io.dapr.client.domain.ToolMessage;
 import io.dapr.client.domain.UnlockResponseStatus;
 import io.dapr.client.domain.UserMessage;
 import io.dapr.client.domain.query.Query;
+import io.dapr.exceptions.DaprException;
 import io.dapr.serializer.DaprObjectSerializer;
 import io.dapr.serializer.DefaultObjectSerializer;
 import io.dapr.utils.TypeRef;
 import io.dapr.v1.CommonProtos;
 import io.dapr.v1.DaprAiProtos;
 import io.dapr.v1.DaprAppCallbackProtos;
+import io.dapr.v1.DaprBinaryStoreProtos;
 import io.dapr.v1.DaprCryptoProtos;
 import io.dapr.v1.DaprGrpc;
 import io.dapr.v1.DaprLockProtos;
 import io.dapr.v1.DaprPubsubProtos;
 import io.dapr.v1.DaprStateProtos;
+import io.grpc.ManagedChannel;
+import io.grpc.Server;
 import io.grpc.Status;
 import io.grpc.StatusRuntimeException;
+import io.grpc.inprocess.InProcessChannelBuilder;
+import io.grpc.inprocess.InProcessServerBuilder;
+import io.grpc.stub.ClientCallStreamObserver;
+import io.grpc.stub.ClientResponseObserver;
+import io.grpc.stub.ServerCallStreamObserver;
 import io.grpc.stub.StreamObserver;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
@@ -72,7 +82,10 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.ArgumentMatchers;
 import org.mockito.Mockito;
 import org.mockito.stubbing.Answer;
+import org.reactivestreams.Subscription;
+import reactor.core.publisher.BaseSubscriber;
 import reactor.core.publisher.Flux;
+import reactor.core.publisher.Hooks;
 import reactor.core.publisher.Mono;
 
 import java.io.IOException;
@@ -86,8 +99,11 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -2524,5 +2540,820 @@ public class DaprPreviewClientGrpcTest {
 
     assertNotNull(results);
     assertEquals(1, results.size());
+  }
+
+  // ==================== Binary Store Tests ====================
+
+  @Test
+  @DisplayName("deleteBinaryFile should send the store name and file name")
+  public void deleteBinaryFileTest() {
+    ArgumentCaptor<DaprBinaryStoreProtos.DeleteBinaryFileRequestAlpha1> captor =
+        ArgumentCaptor.forClass(DaprBinaryStoreProtos.DeleteBinaryFileRequestAlpha1.class);
+    doAnswer((Answer<Void>) invocation -> {
+      StreamObserver<DaprBinaryStoreProtos.DeleteBinaryFileResponseAlpha1> observer =
+          (StreamObserver<DaprBinaryStoreProtos.DeleteBinaryFileResponseAlpha1>) invocation.getArguments()[1];
+      observer.onNext(DaprBinaryStoreProtos.DeleteBinaryFileResponseAlpha1.getDefaultInstance());
+      observer.onCompleted();
+      return null;
+    }).when(daprStub).deleteBinaryFileAlpha1(captor.capture(), any());
+
+    previewClient.deleteBinaryFile("mystore", "file.txt").block();
+
+    assertEquals("mystore", captor.getValue().getComponentName());
+    assertEquals("file.txt", captor.getValue().getFileName());
+  }
+
+  @Test
+  @DisplayName("deleteBinaryFile should reject a null or blank store name or file name")
+  public void deleteBinaryFileInvalidArgumentsTest() {
+    assertThrows(IllegalArgumentException.class, () -> previewClient.deleteBinaryFile(null, "file.txt").block());
+    assertThrows(IllegalArgumentException.class, () -> previewClient.deleteBinaryFile(" ", "file.txt").block());
+    assertThrows(IllegalArgumentException.class, () -> previewClient.deleteBinaryFile("mystore", null).block());
+    assertThrows(IllegalArgumentException.class, () -> previewClient.deleteBinaryFile("mystore", "").block());
+  }
+
+  @Test
+  @DisplayName("deleteBinaryFile should keep the gRPC error code")
+  public void deleteBinaryFileNotFoundTest() {
+    doAnswer((Answer<Void>) invocation -> {
+      StreamObserver<DaprBinaryStoreProtos.DeleteBinaryFileResponseAlpha1> observer =
+          (StreamObserver<DaprBinaryStoreProtos.DeleteBinaryFileResponseAlpha1>) invocation.getArguments()[1];
+      observer.onError(newStatusRuntimeException("NOT_FOUND", "binary file not found"));
+      return null;
+    }).when(daprStub).deleteBinaryFileAlpha1(
+        any(DaprBinaryStoreProtos.DeleteBinaryFileRequestAlpha1.class), any());
+
+    assertThrowsDaprException(
+        ExecutionException.class,
+        "NOT_FOUND",
+        "NOT_FOUND: binary file not found",
+        () -> previewClient.deleteBinaryFile("mystore", "missing.txt").block());
+  }
+
+  @Test
+  @DisplayName("getBinaryFile should emit non-empty chunks in order")
+  public void getBinaryFileChunksTest() {
+    ArgumentCaptor<DaprBinaryStoreProtos.GetBinaryFileRequestAlpha1> captor =
+        ArgumentCaptor.forClass(DaprBinaryStoreProtos.GetBinaryFileRequestAlpha1.class);
+    doAnswer((Answer<Void>) invocation -> {
+      StreamObserver<DaprBinaryStoreProtos.GetBinaryFileResponseAlpha1> observer =
+          (StreamObserver<DaprBinaryStoreProtos.GetBinaryFileResponseAlpha1>) invocation.getArguments()[1];
+      observer.onNext(binaryFileResponse("first", 0));
+      observer.onNext(binaryFileResponse("", 1));
+      observer.onNext(binaryFileResponse("second", 2));
+      observer.onCompleted();
+      return null;
+    }).when(daprStub).getBinaryFileAlpha1(captor.capture(), any());
+
+    List<byte[]> chunks = previewClient.getBinaryFile("mystore", "file.txt").collectList().block();
+
+    assertNotNull(chunks);
+    assertEquals(2, chunks.size());
+    assertArrayEquals("first".getBytes(StandardCharsets.UTF_8), chunks.get(0));
+    assertArrayEquals("second".getBytes(StandardCharsets.UTF_8), chunks.get(1));
+    assertEquals("mystore", captor.getValue().getComponentName());
+    assertEquals("file.txt", captor.getValue().getFileName());
+  }
+
+  @Test
+  @DisplayName("getBinaryFileBytes should join all chunks")
+  public void getBinaryFileBytesTest() {
+    doAnswer((Answer<Void>) invocation -> {
+      StreamObserver<DaprBinaryStoreProtos.GetBinaryFileResponseAlpha1> observer =
+          (StreamObserver<DaprBinaryStoreProtos.GetBinaryFileResponseAlpha1>) invocation.getArguments()[1];
+      observer.onNext(binaryFileResponse("hello ", 0));
+      observer.onNext(binaryFileResponse("world", 1));
+      observer.onCompleted();
+      return null;
+    }).when(daprStub).getBinaryFileAlpha1(any(DaprBinaryStoreProtos.GetBinaryFileRequestAlpha1.class), any());
+
+    byte[] content = previewClient.getBinaryFileBytes("mystore", "file.txt").block();
+
+    assertArrayEquals("hello world".getBytes(StandardCharsets.UTF_8), content);
+  }
+
+  @Test
+  @DisplayName("getBinaryFileBytes should return an empty array for an empty file")
+  public void getBinaryFileBytesEmptyFileTest() {
+    doAnswer((Answer<Void>) invocation -> {
+      StreamObserver<DaprBinaryStoreProtos.GetBinaryFileResponseAlpha1> observer =
+          (StreamObserver<DaprBinaryStoreProtos.GetBinaryFileResponseAlpha1>) invocation.getArguments()[1];
+      observer.onCompleted();
+      return null;
+    }).when(daprStub).getBinaryFileAlpha1(any(DaprBinaryStoreProtos.GetBinaryFileRequestAlpha1.class), any());
+
+    byte[] content = previewClient.getBinaryFileBytes("mystore", "empty.txt").block();
+
+    assertNotNull(content);
+    assertEquals(0, content.length);
+  }
+
+  @Test
+  @DisplayName("getBinaryFile should keep the gRPC error code")
+  public void getBinaryFileNotFoundTest() {
+    doAnswer((Answer<Void>) invocation -> {
+      StreamObserver<DaprBinaryStoreProtos.GetBinaryFileResponseAlpha1> observer =
+          (StreamObserver<DaprBinaryStoreProtos.GetBinaryFileResponseAlpha1>) invocation.getArguments()[1];
+      observer.onError(newStatusRuntimeException("NOT_FOUND", "binary file not found"));
+      return null;
+    }).when(daprStub).getBinaryFileAlpha1(any(DaprBinaryStoreProtos.GetBinaryFileRequestAlpha1.class), any());
+
+    assertThrowsDaprException(
+        StatusRuntimeException.class,
+        "NOT_FOUND",
+        "NOT_FOUND: binary file not found",
+        () -> previewClient.getBinaryFileBytes("mystore", "missing.txt").block());
+  }
+
+  @Test
+  @DisplayName("getBinaryFile should reject a null or blank store name or file name")
+  public void getBinaryFileInvalidArgumentsTest() {
+    assertThrows(IllegalArgumentException.class, () -> previewClient.getBinaryFile(null, "file.txt").blockLast());
+    assertThrows(IllegalArgumentException.class, () -> previewClient.getBinaryFile("mystore", " ").blockLast());
+    assertThrows(IllegalArgumentException.class, () -> previewClient.getBinaryFileBytes("", "file.txt").block());
+    assertThrows(IllegalArgumentException.class, () -> previewClient.getBinaryFileBytes("mystore", null).block());
+  }
+
+  @Test
+  @DisplayName("getBinaryFile should cancel the gRPC call when the subscriber cancels")
+  public void getBinaryFileCancelTest() {
+    ClientCallStreamObserver<DaprBinaryStoreProtos.GetBinaryFileRequestAlpha1> callStream =
+        mock(ClientCallStreamObserver.class);
+    doAnswer((Answer<Void>) invocation -> {
+      ClientResponseObserver<DaprBinaryStoreProtos.GetBinaryFileRequestAlpha1,
+          DaprBinaryStoreProtos.GetBinaryFileResponseAlpha1> observer =
+          (ClientResponseObserver<DaprBinaryStoreProtos.GetBinaryFileRequestAlpha1,
+              DaprBinaryStoreProtos.GetBinaryFileResponseAlpha1>) invocation.getArguments()[1];
+      observer.beforeStart(callStream);
+      observer.onNext(binaryFileResponse("first", 0));
+      observer.onNext(binaryFileResponse("second", 1));
+      return null;
+    }).when(daprStub).getBinaryFileAlpha1(any(DaprBinaryStoreProtos.GetBinaryFileRequestAlpha1.class), any());
+
+    byte[] first = previewClient.getBinaryFile("mystore", "file.txt").take(1).blockLast();
+
+    assertArrayEquals("first".getBytes(StandardCharsets.UTF_8), first);
+    verify(callStream).cancel(any(), any());
+  }
+
+  @Test
+  @DisplayName("getBinaryFile should ask gRPC for messages only when the subscriber has demand")
+  public void getBinaryFileBackpressureTest() {
+    ClientCallStreamObserver<DaprBinaryStoreProtos.GetBinaryFileRequestAlpha1> callStream =
+        mock(ClientCallStreamObserver.class);
+    AtomicReference<StreamObserver<DaprBinaryStoreProtos.GetBinaryFileResponseAlpha1>> observerRef =
+        new AtomicReference<>();
+    doAnswer((Answer<Void>) invocation -> {
+      ClientResponseObserver<DaprBinaryStoreProtos.GetBinaryFileRequestAlpha1,
+          DaprBinaryStoreProtos.GetBinaryFileResponseAlpha1> observer =
+          (ClientResponseObserver<DaprBinaryStoreProtos.GetBinaryFileRequestAlpha1,
+              DaprBinaryStoreProtos.GetBinaryFileResponseAlpha1>) invocation.getArguments()[1];
+      observer.beforeStart(callStream);
+      observerRef.set(observer);
+      return null;
+    }).when(daprStub).getBinaryFileAlpha1(any(DaprBinaryStoreProtos.GetBinaryFileRequestAlpha1.class), any());
+
+    List<byte[]> received = new ArrayList<>();
+    BaseSubscriber<byte[]> subscriber = new BaseSubscriber<byte[]>() {
+      @Override
+      protected void hookOnSubscribe(Subscription subscription) {
+        request(2);
+      }
+
+      @Override
+      protected void hookOnNext(byte[] value) {
+        received.add(value);
+      }
+    };
+    previewClient.getBinaryFile("mystore", "file.txt").subscribe(subscriber);
+
+    verify(callStream).disableAutoRequestWithInitial(0);
+    verify(callStream).request(2);
+
+    // An empty chunk uses no demand, so the client asks gRPC for one more message.
+    observerRef.get().onNext(binaryFileResponse("", 0));
+    verify(callStream).request(1);
+
+    observerRef.get().onNext(binaryFileResponse("first", 1));
+    assertEquals(1, received.size());
+    assertArrayEquals("first".getBytes(StandardCharsets.UTF_8), received.get(0));
+
+    subscriber.dispose();
+    verify(callStream).cancel(any(), any());
+  }
+
+  private static DaprBinaryStoreProtos.GetBinaryFileResponseAlpha1 binaryFileResponse(String data, long seq) {
+    return DaprBinaryStoreProtos.GetBinaryFileResponseAlpha1.newBuilder()
+        .setPayload(CommonProtos.StreamPayload.newBuilder()
+            .setData(ByteString.copyFromUtf8(data))
+            .setSeq(seq)
+            .build())
+        .build();
+  }
+
+  @Test
+  @DisplayName("setBinaryFile should send the initial request first, then payloads with seq from 0")
+  public void setBinaryFileMessageOrderTest() {
+    List<DaprBinaryStoreProtos.SetBinaryFileRequestAlpha1> sent = mockSetBinaryFileStream();
+
+    Flux<byte[]> content = Flux.just(
+        "ab".getBytes(StandardCharsets.UTF_8),
+        new byte[0],
+        "cd".getBytes(StandardCharsets.UTF_8));
+    previewClient.setBinaryFile(new SetBinaryFileRequestAlpha1("mystore", "file.txt", content)).block();
+
+    assertEquals(3, sent.size());
+    assertTrue(sent.get(0).hasInitialRequest());
+    assertEquals("mystore", sent.get(0).getInitialRequest().getComponentName());
+    assertEquals("file.txt", sent.get(0).getInitialRequest().getFileName());
+    assertTrue(sent.get(0).getInitialRequest().hasOverwrite());
+    assertFalse(sent.get(0).getInitialRequest().getOverwrite());
+    assertEquals(0, sent.get(1).getPayload().getSeq());
+    assertEquals("ab", sent.get(1).getPayload().getData().toStringUtf8());
+    assertEquals(1, sent.get(2).getPayload().getSeq());
+    assertEquals("cd", sent.get(2).getPayload().getData().toStringUtf8());
+  }
+
+  @Test
+  @DisplayName("setBinaryFile should split a large byte array into 32 KiB chunks")
+  public void setBinaryFileSplitsLargeContentTest() {
+    List<DaprBinaryStoreProtos.SetBinaryFileRequestAlpha1> sent = mockSetBinaryFileStream();
+    byte[] content = new byte[100 * 1024];
+    for (int i = 0; i < content.length; i++) {
+      content[i] = (byte) i;
+    }
+
+    previewClient.setBinaryFile("mystore", "large.bin", content, true).block();
+
+    // 1 initial request + 4 payloads: 32 KiB, 32 KiB, 32 KiB, 4 KiB.
+    assertEquals(5, sent.size());
+    assertTrue(sent.get(0).getInitialRequest().getOverwrite());
+    ByteString joined = ByteString.EMPTY;
+    for (int i = 1; i < sent.size(); i++) {
+      CommonProtos.StreamPayload payload = sent.get(i).getPayload();
+      assertEquals(i - 1, payload.getSeq());
+      assertTrue(payload.getData().size() <= 32 * 1024);
+      joined = joined.concat(payload.getData());
+    }
+    assertEquals(32 * 1024, sent.get(1).getPayload().getData().size());
+    assertEquals(4 * 1024, sent.get(4).getPayload().getData().size());
+    assertArrayEquals(content, joined.toByteArray());
+  }
+
+  @Test
+  @DisplayName("setBinaryFile should keep the gRPC error code")
+  public void setBinaryFileAlreadyExistsTest() {
+    doAnswer((Answer<StreamObserver<DaprBinaryStoreProtos.SetBinaryFileRequestAlpha1>>) invocation -> {
+      StreamObserver<DaprBinaryStoreProtos.SetBinaryFileResponseAlpha1> responseObserver =
+          (StreamObserver<DaprBinaryStoreProtos.SetBinaryFileResponseAlpha1>) invocation.getArguments()[0];
+      responseObserver.onError(newStatusRuntimeException("ALREADY_EXISTS", "binary file already exists"));
+      return prepareBinaryFileUpload(responseObserver, mock(StreamObserver.class));
+    }).when(daprStub).setBinaryFileAlpha1(any());
+
+    assertThrowsDaprException(
+        StatusRuntimeException.class,
+        "ALREADY_EXISTS",
+        "ALREADY_EXISTS: binary file already exists",
+        () -> previewClient.setBinaryFile("mystore", "file.txt",
+            "data".getBytes(StandardCharsets.UTF_8), false).block());
+  }
+
+  @Test
+  @DisplayName("setBinaryFile should cancel the gRPC call when the content stream fails")
+  public void setBinaryFileContentErrorTest() {
+    StreamObserver<DaprBinaryStoreProtos.SetBinaryFileRequestAlpha1> requestObserver = mock(StreamObserver.class);
+    doAnswer((Answer<StreamObserver<DaprBinaryStoreProtos.SetBinaryFileRequestAlpha1>>) invocation ->
+        prepareBinaryFileUpload(invocation.getArgument(0), requestObserver))
+        .when(daprStub).setBinaryFileAlpha1(any());
+
+    Flux<byte[]> content = Flux.concat(
+        Flux.just("ab".getBytes(StandardCharsets.UTF_8)),
+        Flux.error(new IllegalStateException("disk read failed")));
+
+    // DaprException.propagate wraps a non-gRPC error in a DaprException whose cause is the original error.
+    assertThrowsDaprException(IllegalStateException.class, () -> previewClient.setBinaryFile(
+        new SetBinaryFileRequestAlpha1("mystore", "file.txt", content)).block());
+    verify(requestObserver).onError(any(IllegalStateException.class));
+    verify(requestObserver, times(0)).onCompleted();
+  }
+
+  @Test
+  @DisplayName("setBinaryFile should cancel the gRPC call when the subscriber cancels")
+  public void setBinaryFileCancelTest() {
+    StreamObserver<DaprBinaryStoreProtos.SetBinaryFileRequestAlpha1> requestObserver = mock(StreamObserver.class);
+    doAnswer((Answer<StreamObserver<DaprBinaryStoreProtos.SetBinaryFileRequestAlpha1>>) invocation ->
+        prepareBinaryFileUpload(invocation.getArgument(0), requestObserver))
+        .when(daprStub).setBinaryFileAlpha1(any());
+
+    reactor.core.Disposable upload = previewClient.setBinaryFile(
+        new SetBinaryFileRequestAlpha1("mystore", "file.txt", Flux.never())).subscribe();
+    upload.dispose();
+
+    verify(requestObserver).onError(any(StatusRuntimeException.class));
+    verify(requestObserver, times(0)).onCompleted();
+  }
+
+  @Test
+  @DisplayName("setBinaryFile should report only the content error when the content stream fails")
+  public void setBinaryFileContentErrorSignalsOnceTest() {
+    List<Throwable> dropped = new ArrayList<>();
+    Hooks.onErrorDropped(dropped::add);
+    try {
+      doAnswer((Answer<StreamObserver<DaprBinaryStoreProtos.SetBinaryFileRequestAlpha1>>) invocation -> {
+        StreamObserver<DaprBinaryStoreProtos.SetBinaryFileResponseAlpha1> responseObserver =
+            (StreamObserver<DaprBinaryStoreProtos.SetBinaryFileResponseAlpha1>) invocation.getArguments()[0];
+        return prepareBinaryFileUpload(responseObserver,
+            new StreamObserver<DaprBinaryStoreProtos.SetBinaryFileRequestAlpha1>() {
+              @Override
+              public void onNext(DaprBinaryStoreProtos.SetBinaryFileRequestAlpha1 value) {
+              }
+
+              @Override
+              public void onError(Throwable t) {
+                // Like real gRPC: cancelling the call reports CANCELLED to the response observer.
+                responseObserver.onError(Status.CANCELLED.withCause(t).asRuntimeException());
+              }
+
+              @Override
+              public void onCompleted() {
+                responseObserver.onNext(DaprBinaryStoreProtos.SetBinaryFileResponseAlpha1.getDefaultInstance());
+                responseObserver.onCompleted();
+              }
+            });
+      }).when(daprStub).setBinaryFileAlpha1(any());
+
+      Flux<byte[]> content = Flux.concat(
+          Flux.just("ab".getBytes(StandardCharsets.UTF_8)),
+          Flux.error(new IllegalStateException("disk read failed")));
+
+      assertThrowsDaprException(IllegalStateException.class, () -> previewClient.setBinaryFile(
+          new SetBinaryFileRequestAlpha1("mystore", "file.txt", content)).block());
+      assertTrue(dropped.isEmpty());
+    } finally {
+      Hooks.resetOnErrorDropped();
+    }
+  }
+
+  @Test
+  @DisplayName("setBinaryFile should reject invalid requests")
+  public void setBinaryFileInvalidArgumentsTest() {
+    Flux<byte[]> content = Flux.just("data".getBytes(StandardCharsets.UTF_8));
+    assertThrows(IllegalArgumentException.class, () -> previewClient.setBinaryFile(null).block());
+    assertThrows(IllegalArgumentException.class, () -> previewClient.setBinaryFile(
+        new SetBinaryFileRequestAlpha1(null, "file.txt", content)).block());
+    assertThrows(IllegalArgumentException.class, () -> previewClient.setBinaryFile(
+        new SetBinaryFileRequestAlpha1("mystore", " ", content)).block());
+    assertThrows(IllegalArgumentException.class, () -> previewClient.setBinaryFile(
+        new SetBinaryFileRequestAlpha1("mystore", "file.txt", null)).block());
+    assertThrows(IllegalArgumentException.class, () -> previewClient.setBinaryFile(
+        "mystore", "file.txt", null, false).block());
+  }
+
+  @Test
+  public void setBinaryFileBackpressureTest() {
+    BinaryFileUpload upload = new BinaryFileUpload();
+    AtomicInteger produced = new AtomicInteger();
+    Flux<byte[]> content = Flux.range(0, 100)
+        .map(value -> {
+          produced.incrementAndGet();
+          return new byte[]{value.byteValue()};
+        });
+    CompletableFuture<Void> result = previewClient.setBinaryFile(
+        new SetBinaryFileRequestAlpha1("mystore", "file.bin", content)).toFuture();
+
+    assertEquals(1, upload.sent.size());
+    assertTrue(upload.sent.get(0).hasInitialRequest());
+    assertTrue(produced.get() <= 1);
+    upload.onReady.get().run();
+    assertEquals(1, upload.sent.size());
+
+    for (int index = 0; index < 100; index++) {
+      upload.resume();
+      assertEquals(index + 2, upload.sent.size());
+      assertEquals(index, upload.sent.get(index + 1).getPayload().getSeq());
+      assertEquals(index, upload.sent.get(index + 1).getPayload().getData().byteAt(0));
+      assertTrue(produced.get() <= index + 2);
+    }
+    assertTrue(result.isDone());
+    assertFalse(result.isCompletedExceptionally());
+    verify(upload.callStream).onCompleted();
+  }
+
+  @Test
+  public void setBinaryFileSplitChunkBackpressureTest() {
+    BinaryFileUpload upload = new BinaryFileUpload();
+    byte[] content = new byte[100 * 1024];
+    CompletableFuture<Void> result = previewClient.setBinaryFile(
+        "mystore", "large.bin", content, false).toFuture();
+
+    assertEquals(1, upload.sent.size());
+    for (int index = 0; index < 4; index++) {
+      assertFalse(result.isDone());
+      upload.resume();
+      assertEquals(index + 2, upload.sent.size());
+      assertEquals(index, upload.sent.get(index + 1).getPayload().getSeq());
+    }
+    assertEquals(4 * 1024, upload.sent.get(4).getPayload().getData().size());
+    assertTrue(result.isDone());
+    assertFalse(result.isCompletedExceptionally());
+  }
+
+  @Test
+  public void setBinaryFileRepeatedReadyDoesNotAccumulateDemandTest() {
+    BinaryFileUpload upload = new BinaryFileUpload();
+    List<Long> requests = new ArrayList<>();
+    AtomicReference<reactor.core.publisher.FluxSink<byte[]>> source = new AtomicReference<>();
+    Flux<byte[]> content = Flux.<byte[]>create(source::set).doOnRequest(requests::add);
+    reactor.core.Disposable result = previewClient.setBinaryFile(
+        new SetBinaryFileRequestAlpha1("mystore", "file.bin", content)).subscribe();
+
+    for (int index = 0; index < 10; index++) {
+      upload.resume();
+    }
+    assertEquals(List.of(1L), requests);
+    source.get().next(new byte[]{1});
+    assertEquals(2, upload.sent.size());
+    source.get().next(new byte[]{2});
+    assertEquals(2, upload.sent.size());
+    upload.resume();
+    assertEquals(3, upload.sent.size());
+    result.dispose();
+  }
+
+  @Test
+  public void setBinaryFileCancelWhileNotReadyTest() {
+    BinaryFileUpload upload = new BinaryFileUpload();
+    AtomicBoolean cancelled = new AtomicBoolean();
+    Flux<byte[]> content = Flux.range(0, 100).map(value -> new byte[]{value.byteValue()})
+        .doOnCancel(() -> cancelled.set(true));
+    reactor.core.Disposable result = previewClient.setBinaryFile(
+        new SetBinaryFileRequestAlpha1("mystore", "file.bin", content)).subscribe();
+
+    result.dispose();
+    upload.resume();
+
+    assertTrue(cancelled.get());
+    assertEquals(1, upload.sent.size());
+    verify(upload.callStream).onError(any(StatusRuntimeException.class));
+    verify(upload.callStream, times(0)).onCompleted();
+  }
+
+  @Test
+  public void setBinaryFileEmptyContentWhileNotReadyTest() {
+    BinaryFileUpload upload = new BinaryFileUpload();
+    previewClient.setBinaryFile(new SetBinaryFileRequestAlpha1(
+        "mystore", "empty.bin", Flux.empty())).block(Duration.ofSeconds(5));
+
+    assertEquals(1, upload.sent.size());
+    verify(upload.callStream).onCompleted();
+  }
+
+  @Test
+  public void setBinaryFileContentErrorWhileNotReadyTest() {
+    BinaryFileUpload upload = new BinaryFileUpload();
+    Flux<byte[]> content = Flux.error(new IllegalStateException("disk read failed"));
+
+    assertThrowsDaprException(IllegalStateException.class, () -> previewClient.setBinaryFile(
+        new SetBinaryFileRequestAlpha1("mystore", "file.bin", content)).block(Duration.ofSeconds(5)));
+    upload.resume();
+
+    assertEquals(1, upload.sent.size());
+    verify(upload.callStream).onError(any(IllegalStateException.class));
+    verify(upload.callStream, times(0)).onCompleted();
+  }
+
+  @Test
+  public void setBinaryFileServerErrorWhileNotReadyTest() {
+    BinaryFileUpload upload = new BinaryFileUpload();
+    AtomicBoolean cancelled = new AtomicBoolean();
+    Flux<byte[]> content = Flux.<byte[]>never().doOnCancel(() -> cancelled.set(true));
+    CompletableFuture<Void> result = previewClient.setBinaryFile(
+        new SetBinaryFileRequestAlpha1("mystore", "file.bin", content)).toFuture();
+
+    upload.response.get().onError(newStatusRuntimeException("ALREADY_EXISTS", "binary file already exists"));
+    upload.resume();
+
+    assertTrue(cancelled.get());
+    assertEquals(1, upload.sent.size());
+    ExecutionException error = assertThrows(ExecutionException.class, result::get);
+    assertEquals("ALREADY_EXISTS", ((DaprException) error.getCause()).getErrorCode());
+    verify(upload.callStream, times(0)).onCompleted();
+  }
+
+  @Test
+  public void setBinaryFileReadyBeforeSubscriptionTest() {
+    List<DaprBinaryStoreProtos.SetBinaryFileRequestAlpha1> sent = mockSetBinaryFileStream();
+    Flux<byte[]> content = Flux.range(0, 20000).map(value -> new byte[]{value.byteValue()});
+    previewClient.setBinaryFile(new SetBinaryFileRequestAlpha1(
+        "mystore", "file.bin", content)).block(Duration.ofSeconds(10));
+
+    assertEquals(20001, sent.size());
+    assertEquals(19999, sent.get(20000).getPayload().getSeq());
+  }
+
+  @Test
+  public void setBinaryFileInProcessBackpressureTest() throws Exception {
+    String serverName = InProcessServerBuilder.generateName();
+    AtomicReference<ServerCallStreamObserver<DaprBinaryStoreProtos.SetBinaryFileResponseAlpha1>> serverCall =
+        new AtomicReference<>();
+    List<DaprBinaryStoreProtos.SetBinaryFileRequestAlpha1> received = new ArrayList<>();
+    Server server = InProcessServerBuilder.forName(serverName).directExecutor()
+        .addService(new DaprGrpc.DaprImplBase() {
+          @Override
+          public StreamObserver<DaprBinaryStoreProtos.SetBinaryFileRequestAlpha1> setBinaryFileAlpha1(
+              StreamObserver<DaprBinaryStoreProtos.SetBinaryFileResponseAlpha1> responseObserver) {
+            ServerCallStreamObserver<DaprBinaryStoreProtos.SetBinaryFileResponseAlpha1> call =
+                (ServerCallStreamObserver<DaprBinaryStoreProtos.SetBinaryFileResponseAlpha1>) responseObserver;
+            call.disableAutoRequest();
+            call.request(1);
+            serverCall.set(call);
+            return new StreamObserver<DaprBinaryStoreProtos.SetBinaryFileRequestAlpha1>() {
+              @Override
+              public void onNext(DaprBinaryStoreProtos.SetBinaryFileRequestAlpha1 value) {
+                received.add(value);
+              }
+
+              @Override
+              public void onError(Throwable error) {
+              }
+
+              @Override
+              public void onCompleted() {
+                responseObserver.onNext(DaprBinaryStoreProtos.SetBinaryFileResponseAlpha1.getDefaultInstance());
+                responseObserver.onCompleted();
+              }
+            };
+          }
+        }).build().start();
+    ManagedChannel grpcChannel = InProcessChannelBuilder.forName(serverName).directExecutor().build();
+    try {
+      DaprPreviewClient client = new DaprClientImpl(channel, DaprGrpc.newStub(grpcChannel), daprHttp,
+          new DefaultObjectSerializer(), new DefaultObjectSerializer());
+      AtomicInteger produced = new AtomicInteger();
+      Flux<byte[]> content = Flux.range(0, 100).map(value -> {
+        produced.incrementAndGet();
+        return new byte[]{value.byteValue()};
+      });
+      CompletableFuture<Void> result = client.setBinaryFile(
+          new SetBinaryFileRequestAlpha1("mystore", "file.bin", content)).toFuture();
+
+      assertEquals(1, received.size());
+      assertTrue(received.get(0).hasInitialRequest());
+      assertTrue(produced.get() <= 2);
+      for (int index = 0; index < 100; index++) {
+        serverCall.get().request(1);
+        assertEquals(index + 2, received.size());
+        assertEquals(index, received.get(index + 1).getPayload().getSeq());
+        assertTrue(produced.get() <= index + 3);
+      }
+      result.get(5, TimeUnit.SECONDS);
+    } finally {
+      grpcChannel.shutdownNow();
+      server.shutdownNow();
+      grpcChannel.awaitTermination(5, TimeUnit.SECONDS);
+      server.awaitTermination(5, TimeUnit.SECONDS);
+    }
+  }
+
+  private class BinaryFileUpload {
+    private final ClientCallStreamObserver<DaprBinaryStoreProtos.SetBinaryFileRequestAlpha1> callStream =
+        mock(ClientCallStreamObserver.class);
+    private final AtomicBoolean ready = new AtomicBoolean();
+    private final AtomicReference<Runnable> onReady = new AtomicReference<>();
+    private final AtomicReference<StreamObserver<DaprBinaryStoreProtos.SetBinaryFileResponseAlpha1>> response =
+        new AtomicReference<>();
+    private final List<DaprBinaryStoreProtos.SetBinaryFileRequestAlpha1> sent = new ArrayList<>();
+
+    private BinaryFileUpload() {
+      when(callStream.isReady()).thenAnswer(invocation -> ready.get());
+      doAnswer(invocation -> {
+        onReady.set(invocation.getArgument(0));
+        onReady.get().run();
+        return null;
+      }).when(callStream).setOnReadyHandler(any());
+      doAnswer(invocation -> {
+        DaprBinaryStoreProtos.SetBinaryFileRequestAlpha1 value = invocation.getArgument(0);
+        if (value.hasPayload()) {
+          ready.set(false);
+        }
+        sent.add(value);
+        return null;
+      }).when(callStream).onNext(any());
+      doAnswer(invocation -> {
+        StreamObserver<DaprBinaryStoreProtos.SetBinaryFileResponseAlpha1> observer = invocation.getArgument(0);
+        response.set(observer);
+        if (observer instanceof ClientResponseObserver) {
+          ((ClientResponseObserver<DaprBinaryStoreProtos.SetBinaryFileRequestAlpha1,
+              DaprBinaryStoreProtos.SetBinaryFileResponseAlpha1>) observer).beforeStart(callStream);
+        }
+        doAnswer(completion -> {
+          observer.onCompleted();
+          return null;
+        }).when(callStream).onCompleted();
+        return callStream;
+      }).when(daprStub).setBinaryFileAlpha1(any());
+    }
+
+    private void resume() {
+      ready.set(true);
+      onReady.get().run();
+    }
+  }
+
+  /**
+   * Makes {@code setBinaryFileAlpha1} return a fake request stream. The fake records every message.
+   * When the client completes the request stream, the fake completes the response.
+   */
+  private List<DaprBinaryStoreProtos.SetBinaryFileRequestAlpha1> mockSetBinaryFileStream() {
+    List<DaprBinaryStoreProtos.SetBinaryFileRequestAlpha1> sent = new ArrayList<>();
+    doAnswer((Answer<StreamObserver<DaprBinaryStoreProtos.SetBinaryFileRequestAlpha1>>) invocation -> {
+      StreamObserver<DaprBinaryStoreProtos.SetBinaryFileResponseAlpha1> responseObserver =
+          (StreamObserver<DaprBinaryStoreProtos.SetBinaryFileResponseAlpha1>) invocation.getArguments()[0];
+      return prepareBinaryFileUpload(responseObserver,
+          new StreamObserver<DaprBinaryStoreProtos.SetBinaryFileRequestAlpha1>() {
+            @Override
+            public void onNext(DaprBinaryStoreProtos.SetBinaryFileRequestAlpha1 value) {
+              sent.add(value);
+            }
+
+            @Override
+            public void onError(Throwable t) {
+              responseObserver.onError(t);
+            }
+
+            @Override
+            public void onCompleted() {
+              responseObserver.onNext(DaprBinaryStoreProtos.SetBinaryFileResponseAlpha1.getDefaultInstance());
+              responseObserver.onCompleted();
+            }
+          });
+    }).when(daprStub).setBinaryFileAlpha1(any());
+    return sent;
+  }
+
+  private ClientCallStreamObserver<DaprBinaryStoreProtos.SetBinaryFileRequestAlpha1> prepareBinaryFileUpload(
+      StreamObserver<DaprBinaryStoreProtos.SetBinaryFileResponseAlpha1> responseObserver,
+      StreamObserver<DaprBinaryStoreProtos.SetBinaryFileRequestAlpha1> requestObserver) {
+    ClientCallStreamObserver<DaprBinaryStoreProtos.SetBinaryFileRequestAlpha1> callStream =
+        mock(ClientCallStreamObserver.class);
+    when(callStream.isReady()).thenReturn(true);
+    doAnswer(invocation -> {
+      requestObserver.onNext(invocation.getArgument(0));
+      return null;
+    }).when(callStream).onNext(any());
+    doAnswer(invocation -> {
+      requestObserver.onError(invocation.getArgument(0));
+      return null;
+    }).when(callStream).onError(any());
+    doAnswer(invocation -> {
+      requestObserver.onCompleted();
+      return null;
+    }).when(callStream).onCompleted();
+    if (responseObserver instanceof ClientResponseObserver) {
+      ((ClientResponseObserver<DaprBinaryStoreProtos.SetBinaryFileRequestAlpha1,
+          DaprBinaryStoreProtos.SetBinaryFileResponseAlpha1>) responseObserver).beforeStart(callStream);
+    }
+    return callStream;
+  }
+
+  @Test
+  @DisplayName("getBinaryFile should not start the call when the subscriber cancels first")
+  public void getBinaryFileEarlyCancelTest() {
+    previewClient.getBinaryFile("mystore", "file.txt").subscribe(new BaseSubscriber<byte[]>() {
+      @Override
+      protected void hookOnSubscribe(Subscription subscription) {
+        cancel();
+      }
+    });
+
+    verify(daprStub, times(0)).getBinaryFileAlpha1(
+        any(DaprBinaryStoreProtos.GetBinaryFileRequestAlpha1.class), any());
+  }
+
+  @Test
+  @DisplayName("getBinaryFile should not report the CANCELLED error that follows a subscriber cancel")
+  public void getBinaryFileCancelledErrorIsNotDroppedTest() {
+    List<Throwable> dropped = new ArrayList<>();
+    Hooks.onErrorDropped(dropped::add);
+    try {
+      ClientCallStreamObserver<DaprBinaryStoreProtos.GetBinaryFileRequestAlpha1> callStream =
+          mock(ClientCallStreamObserver.class);
+      AtomicReference<StreamObserver<DaprBinaryStoreProtos.GetBinaryFileResponseAlpha1>> observerRef =
+          new AtomicReference<>();
+      doAnswer((Answer<Void>) invocation -> {
+        ClientResponseObserver<DaprBinaryStoreProtos.GetBinaryFileRequestAlpha1,
+            DaprBinaryStoreProtos.GetBinaryFileResponseAlpha1> observer =
+            (ClientResponseObserver<DaprBinaryStoreProtos.GetBinaryFileRequestAlpha1,
+                DaprBinaryStoreProtos.GetBinaryFileResponseAlpha1>) invocation.getArguments()[1];
+        observer.beforeStart(callStream);
+        observerRef.set(observer);
+        return null;
+      }).when(daprStub).getBinaryFileAlpha1(any(DaprBinaryStoreProtos.GetBinaryFileRequestAlpha1.class), any());
+
+      reactor.core.Disposable download = previewClient.getBinaryFile("mystore", "file.txt").subscribe();
+      download.dispose();
+      // Like real gRPC: the cancelled call reports CANCELLED.
+      observerRef.get().onError(Status.CANCELLED.asRuntimeException());
+
+      verify(callStream).cancel(any(), any());
+      assertTrue(dropped.isEmpty());
+    } finally {
+      Hooks.resetOnErrorDropped();
+    }
+  }
+
+  @Test
+  @DisplayName("getBinaryFile should not ask for more messages after empty chunks when demand is unbounded")
+  public void getBinaryFileUnboundedDemandTest() throws Exception {
+    ClientCallStreamObserver<DaprBinaryStoreProtos.GetBinaryFileRequestAlpha1> callStream =
+        mock(ClientCallStreamObserver.class);
+    AtomicReference<StreamObserver<DaprBinaryStoreProtos.GetBinaryFileResponseAlpha1>> observerRef =
+        new AtomicReference<>();
+    doAnswer((Answer<Void>) invocation -> {
+      ClientResponseObserver<DaprBinaryStoreProtos.GetBinaryFileRequestAlpha1,
+          DaprBinaryStoreProtos.GetBinaryFileResponseAlpha1> observer =
+          (ClientResponseObserver<DaprBinaryStoreProtos.GetBinaryFileRequestAlpha1,
+              DaprBinaryStoreProtos.GetBinaryFileResponseAlpha1>) invocation.getArguments()[1];
+      observer.beforeStart(callStream);
+      observerRef.set(observer);
+      return null;
+    }).when(daprStub).getBinaryFileAlpha1(any(DaprBinaryStoreProtos.GetBinaryFileRequestAlpha1.class), any());
+
+    CompletableFuture<List<byte[]>> result =
+        previewClient.getBinaryFile("mystore", "file.txt").collectList().toFuture();
+
+    verify(callStream).request(Integer.MAX_VALUE);
+    observerRef.get().onNext(binaryFileResponse("", 0));
+    observerRef.get().onNext(binaryFileResponse("data", 1));
+    observerRef.get().onCompleted();
+
+    verify(callStream, times(0)).request(1);
+    List<byte[]> chunks = result.get();
+    assertEquals(1, chunks.size());
+    assertArrayEquals("data".getBytes(StandardCharsets.UTF_8), chunks.get(0));
+  }
+
+  @Test
+  @DisplayName("setBinaryFile should stop reading content when the server fails")
+  public void setBinaryFileServerErrorDisposesContentTest() {
+    AtomicReference<StreamObserver<DaprBinaryStoreProtos.SetBinaryFileResponseAlpha1>> responseRef =
+        new AtomicReference<>();
+    StreamObserver<DaprBinaryStoreProtos.SetBinaryFileRequestAlpha1> requestObserver = mock(StreamObserver.class);
+    doAnswer((Answer<StreamObserver<DaprBinaryStoreProtos.SetBinaryFileRequestAlpha1>>) invocation -> {
+      responseRef.set(
+          (StreamObserver<DaprBinaryStoreProtos.SetBinaryFileResponseAlpha1>) invocation.getArguments()[0]);
+      return prepareBinaryFileUpload(responseRef.get(), requestObserver);
+    }).when(daprStub).setBinaryFileAlpha1(any());
+
+    AtomicBoolean contentCancelled = new AtomicBoolean();
+    Flux<byte[]> content = Flux.<byte[]>never().doOnCancel(() -> contentCancelled.set(true));
+    CompletableFuture<Void> result =
+        previewClient.setBinaryFile(new SetBinaryFileRequestAlpha1("mystore", "file.txt", content)).toFuture();
+
+    responseRef.get().onError(newStatusRuntimeException("ALREADY_EXISTS", "binary file already exists"));
+
+    assertTrue(contentCancelled.get());
+    ExecutionException error = assertThrows(ExecutionException.class, result::get);
+    assertEquals("ALREADY_EXISTS", ((DaprException) error.getCause()).getErrorCode());
+  }
+
+  @Test
+  @DisplayName("setBinaryFile should stop sending synchronous content when the server fails mid-upload")
+  public void setBinaryFileSynchronousContentStopsOnServerErrorTest() {
+    List<DaprBinaryStoreProtos.SetBinaryFileRequestAlpha1> sent = new ArrayList<>();
+    doAnswer((Answer<StreamObserver<DaprBinaryStoreProtos.SetBinaryFileRequestAlpha1>>) invocation -> {
+      StreamObserver<DaprBinaryStoreProtos.SetBinaryFileResponseAlpha1> responseObserver =
+          (StreamObserver<DaprBinaryStoreProtos.SetBinaryFileResponseAlpha1>) invocation.getArguments()[0];
+      return prepareBinaryFileUpload(responseObserver,
+          new StreamObserver<DaprBinaryStoreProtos.SetBinaryFileRequestAlpha1>() {
+            @Override
+            public void onNext(DaprBinaryStoreProtos.SetBinaryFileRequestAlpha1 value) {
+              sent.add(value);
+              // The server rejects the file while the second payload is being sent.
+              if (value.hasPayload() && value.getPayload().getSeq() == 1) {
+                responseObserver.onError(newStatusRuntimeException("ALREADY_EXISTS", "binary file already exists"));
+              }
+            }
+
+            @Override
+            public void onError(Throwable t) {
+            }
+
+            @Override
+            public void onCompleted() {
+            }
+          });
+    }).when(daprStub).setBinaryFileAlpha1(any());
+
+    // 100 KiB in one synchronous chunk: the SDK would send 4 payloads.
+    byte[] content = new byte[100 * 1024];
+
+    assertThrowsDaprException(
+        StatusRuntimeException.class,
+        "ALREADY_EXISTS",
+        "ALREADY_EXISTS: binary file already exists",
+        () -> previewClient.setBinaryFile("mystore", "large.bin", content, false).block());
+    // The initial request and the first two payloads only.
+    assertEquals(3, sent.size());
   }
 }

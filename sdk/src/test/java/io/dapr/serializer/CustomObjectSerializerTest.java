@@ -14,19 +14,26 @@ limitations under the License.
 package io.dapr.serializer;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.core.JsonParser;
+import com.fasterxml.jackson.databind.DeserializationContext;
 import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.JsonDeserializer;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
+import com.fasterxml.jackson.databind.module.SimpleModule;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import com.google.common.base.Objects;
+import io.dapr.utils.TypeRef;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
 import java.io.Serializable;
+import java.nio.charset.StandardCharsets;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.fail;
 
 public class CustomObjectSerializerTest {
@@ -37,6 +44,20 @@ public class CustomObjectSerializerTest {
           .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false)
           .setSerializationInclusion(JsonInclude.Include.NON_NULL)
           .disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS));
+
+  private static final CustomizableObjectSerializer PRIMITIVE_SERIALIZER =
+      new CustomizableObjectSerializer(new ObjectMapper()
+          .registerModule(new SimpleModule().addDeserializer(int.class, new OffsettingIntDeserializer())));
+
+  /**
+   * Adds 1000 to every int it reads, so 1042 proves the custom mapper was used instead of the default one.
+   */
+  private static final class OffsettingIntDeserializer extends JsonDeserializer<Integer> {
+    @Override
+    public Integer deserialize(JsonParser parser, DeserializationContext context) throws IOException {
+      return parser.getIntValue() + 1000;
+    }
+  }
 
   public static class ObjectForTesting implements Serializable {
     private ZonedDateTime time;
@@ -78,6 +99,30 @@ public class CustomObjectSerializerTest {
           "FOUND:[[" + serializedValue + "]] \n but was EXPECTING: [[" + expectedResult + "]]");
     } catch (IOException exception) {
       fail(exception.getMessage());
+    }
+  }
+
+  @Test
+  public void deserializePrimitiveUsesCustomObjectMapper() throws IOException {
+    byte[] content = "42".getBytes(StandardCharsets.UTF_8);
+
+    assertEquals(1042, (int) PRIMITIVE_SERIALIZER.deserialize(content, int.class));
+    assertEquals(1042, (int) PRIMITIVE_SERIALIZER.deserialize(content, TypeRef.INT));
+  }
+
+  @Test
+  public void deserializeMissingPrimitiveKeepsDefaults() throws IOException {
+    byte[][] missingContents = new byte[][] {null, new byte[0]};
+
+    for (byte[] content : missingContents) {
+      assertFalse(PRIMITIVE_SERIALIZER.deserialize(content, boolean.class));
+      assertEquals((byte) 0, (byte) PRIMITIVE_SERIALIZER.deserialize(content, byte.class));
+      assertEquals((short) 0, (short) PRIMITIVE_SERIALIZER.deserialize(content, short.class));
+      assertEquals(0, (int) PRIMITIVE_SERIALIZER.deserialize(content, int.class));
+      assertEquals(0L, (long) PRIMITIVE_SERIALIZER.deserialize(content, long.class));
+      assertEquals(0f, PRIMITIVE_SERIALIZER.deserialize(content, float.class), 0.0f);
+      assertEquals(0.0, PRIMITIVE_SERIALIZER.deserialize(content, double.class), 0.0);
+      assertEquals(Character.MIN_VALUE, (char) PRIMITIVE_SERIALIZER.deserialize(content, char.class));
     }
   }
 }

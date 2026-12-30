@@ -61,6 +61,9 @@ public class TestWorkflowsConfiguration {
       builder.registerWorkflow(TestExecutionKeysWorkflow.class);
       builder.registerWorkflow(TestNamedActivitiesWorkflow.class);
 
+      builder.registerWorkflow(DetachedRerunWorkflow.class);
+      builder.registerWorkflow(DetachedTargetWorkflow.class);
+      builder.registerActivity(FailsOnceAfterDetachedActivity.class);
       builder.registerActivity(FirstActivity.class);
       builder.registerActivity(SecondActivity.class);
       builder.registerActivity(TaskExecutionIdActivity.class);

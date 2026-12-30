@@ -26,7 +26,6 @@
     <!-- The JaCoCo plugin was expecting coverage for this module, but since it's a test module
     and code coverage typically doesn't apply to tests, the coverage is set to 0. -->
     <jacoco-maven-plugin.coverage-ratio>0%</jacoco-maven-plugin.coverage-ratio>
-    <springboot4.version>4.0.8</springboot4.version>
     <!-- Spring Boot 4 ITs (Testcontainers/@SpringBootTest) require JUnit 6; align this test module to it. -->
     <junit-bom.version>6.0.2</junit-bom.version>
   </properties>
@@ -62,7 +61,7 @@
       <dependency>
         <groupId>org.springframework.boot</groupId>
         <artifactId>spring-boot-dependencies</artifactId>
-        <version>${springboot4.version}</version>
+        <version>${springboot.version}</version>
         <type>pom</type>
         <scope>import</scope>
       </dependency>
@@ -251,6 +250,175 @@
 
   <build>
     <plugins>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-antrun-plugin</artifactId>
+        <version>${maven-antrun-plugin.version}</version>
+        <executions>
+          <execution>
+            <id>clear-it-runtime</id>
+            <phase>pre-integration-test</phase>
+            <goals><goal>run</goal></goals>
+            <configuration>
+              <target>
+                <delete dir="${project.build.directory}/it-runtime"/>
+                <!-- Remove pre-migration classes left by incremental builds before Failsafe discovery. -->
+                <delete>
+                  <fileset dir="${project.build.testOutputDirectory}" erroronmissingdir="false">
+                    <include name="io/dapr/it/resiliency/WaitForSidecarIT.class"/>
+                    <include name="io/dapr/it/resiliency/WaitForSidecarIT$*.class"/>
+                    <include name="io/dapr/it/resiliency/SdkResiliencyIT.class"/>
+                    <include name="io/dapr/it/resiliency/SdkResiliencyIT$*.class"/>
+                    <include name="io/dapr/it/api/ApiIT.class"/>
+                    <include name="io/dapr/it/api/ApiIT$*.class"/>
+                    <include name="io/dapr/it/secrets/SecretsClientIT.class"/>
+                    <include name="io/dapr/it/secrets/SecretsClientIT$*.class"/>
+                    <include name="io/dapr/it/state/GRPCStateClientIT.class"/>
+                    <include name="io/dapr/it/state/GRPCStateClientIT$*.class"/>
+                    <include name="io/dapr/it/state/AbstractStateClientIT.class"/>
+                    <include name="io/dapr/it/state/AbstractStateClientIT$*.class"/>
+                    <include name="io/dapr/it/configuration/ConfigurationClientIT.class"/>
+                    <include name="io/dapr/it/configuration/ConfigurationClientIT$*.class"/>
+                    <include name="io/dapr/it/actors/ActivationDeactivationIT.class"/>
+                    <include name="io/dapr/it/actors/ActivationDeactivationIT$*.class"/>
+                    <include name="io/dapr/it/actors/ActorExceptionIT.class"/>
+                    <include name="io/dapr/it/actors/ActorExceptionIT$*.class"/>
+                    <include name="io/dapr/it/actors/ActorMethodNameIT.class"/>
+                    <include name="io/dapr/it/actors/ActorMethodNameIT$*.class"/>
+                    <include name="io/dapr/it/actors/ActorSdkResiliencyIT.class"/>
+                    <include name="io/dapr/it/actors/ActorSdkResiliencyIT$*.class"/>
+                    <include name="io/dapr/it/actors/ActorCancelledCallIT.class"/>
+                    <include name="io/dapr/it/actors/ActorCancelledCallIT$*.class"/>
+                    <include name="io/dapr/it/actors/ActorCancelledCallGrpcHostIT.class"/>
+                    <include name="io/dapr/it/actors/ActorCancelledCallGrpcHostIT$*.class"/>
+                    <include name="io/dapr/it/actors/AbstractActorCancelledCallIT.class"/>
+                    <include name="io/dapr/it/actors/AbstractActorCancelledCallIT$*.class"/>
+                    <include name="io/dapr/it/actors/ActorTurnBasedConcurrencyIT.class"/>
+                    <include name="io/dapr/it/actors/ActorTurnBasedConcurrencyIT$*.class"/>
+                    <include name="io/dapr/it/actors/ActorGrpcHostIT.class"/>
+                    <include name="io/dapr/it/actors/ActorGrpcHostIT$*.class"/>
+                    <include name="io/dapr/it/actors/ActorStateIT.class"/>
+                    <include name="io/dapr/it/actors/ActorStateIT$*.class"/>
+                    <include name="io/dapr/it/actors/ActorTimerRecoveryIT.class"/>
+                    <include name="io/dapr/it/actors/ActorTimerRecoveryIT$*.class"/>
+                    <include name="io/dapr/it/actors/ActorReminderRecoveryIT.class"/>
+                    <include name="io/dapr/it/actors/ActorReminderRecoveryIT$*.class"/>
+                    <include name="io/dapr/it/actors/services/springboot/StatefulActor.class"/>
+                    <include name="io/dapr/it/actors/services/springboot/StatefulActor$*.class"/>
+                    <include name="io/dapr/it/actors/services/springboot/StatefulActorImpl.class"/>
+                    <include name="io/dapr/it/actors/services/springboot/StatefulActorImpl$*.class"/>
+                    <include name="io/dapr/it/actors/services/springboot/StatefulActorService.class"/>
+                    <include name="io/dapr/it/actors/services/springboot/StatefulActorService$*.class"/>
+                    <include name="io/dapr/it/actors/ActorReminderFailoverIT.class"/>
+                    <include name="io/dapr/it/actors/ActorReminderFailoverIT$*.class"/>
+                    <include name="io/dapr/it/actors/app/MyActor.class"/>
+                    <include name="io/dapr/it/actors/app/MyActor$*.class"/>
+                    <include name="io/dapr/it/actors/app/MyActorBase.class"/>
+                    <include name="io/dapr/it/actors/app/MyActorBase$*.class"/>
+                    <include name="io/dapr/it/actors/app/MyActorStringImpl.class"/>
+                    <include name="io/dapr/it/actors/app/MyActorStringImpl$*.class"/>
+                    <include name="io/dapr/it/actors/app/MyActorBinaryImpl.class"/>
+                    <include name="io/dapr/it/actors/app/MyActorBinaryImpl$*.class"/>
+                    <include name="io/dapr/it/actors/app/MyActorObjectImpl.class"/>
+                    <include name="io/dapr/it/actors/app/MyActorObjectImpl$*.class"/>
+                    <include name="io/dapr/it/actors/app/MyObject.class"/>
+                    <include name="io/dapr/it/actors/app/MyObject$*.class"/>
+                    <include name="io/dapr/it/actors/app/ActorReminderDataParam.class"/>
+                    <include name="io/dapr/it/actors/app/ActorReminderDataParam$*.class"/>
+                    <include name="io/dapr/it/actors/app/MyActorService.class"/>
+                    <include name="io/dapr/it/actors/app/MyActorService$*.class"/>
+                    <include name="io/dapr/it/actors/app/MyActorGrpcService.class"/>
+                    <include name="io/dapr/it/actors/app/MyActorGrpcService$*.class"/>
+                    <include name="io/dapr/it/actors/app/TestApplication.class"/>
+                    <include name="io/dapr/it/actors/app/TestApplication$*.class"/>
+                    <include name="io/dapr/it/actors/services/springboot/DemoActor.class"/>
+                    <include name="io/dapr/it/actors/services/springboot/DemoActor$*.class"/>
+                    <include name="io/dapr/it/actors/services/springboot/DemoActorImpl.class"/>
+                    <include name="io/dapr/it/actors/services/springboot/DemoActorImpl$*.class"/>
+                    <include name="io/dapr/it/actors/services/springboot/DemoActorService.class"/>
+                    <include name="io/dapr/it/actors/services/springboot/DemoActorService$*.class"/>
+                    <include name="io/dapr/it/actors/services/springboot/DaprApplication.class"/>
+                    <include name="io/dapr/it/actors/services/springboot/DaprApplication$*.class"/>
+                    <include name="io/dapr/it/testcontainers/secrets/DaprSecretsIT.class"/>
+                    <include name="io/dapr/it/testcontainers/secrets/DaprSecretsIT$*.class"/>
+                    <include name="io/dapr/it/methodinvoke/http/MethodInvokeIT*.class"/>
+                    <include name="io/dapr/it/methodinvoke/http/MethodInvokeService*.class"/>
+                    <include name="io/dapr/it/methodinvoke/http/MethodInvokeController*.class"/>
+                    <include name="io/dapr/it/methodinvoke/http/Person*.class"/>
+                    <include name="io/dapr/it/methodinvoke/grpc/MethodInvokeIT*.class"/>
+                    <include name="io/dapr/it/methodinvoke/grpc/MethodInvokeService*.class"/>
+                    <include name="io/dapr/it/binding/http/BindingIT.class"/>
+                    <include name="io/dapr/it/binding/http/BindingIT$*.class"/>
+                    <include name="io/dapr/it/binding/http/InputBindingService.class"/>
+                    <include name="io/dapr/it/binding/http/InputBindingService$*.class"/>
+                    <include name="io/dapr/it/binding/http/InputBindingController.class"/>
+                    <include name="io/dapr/it/binding/http/InputBindingController$*.class"/>
+                    <include name="io/dapr/it/tracing/http/TracingIT.class"/>
+                    <include name="io/dapr/it/tracing/http/TracingIT$*.class"/>
+                    <include name="io/dapr/it/tracing/http/Service.class"/>
+                    <include name="io/dapr/it/tracing/http/Service$*.class"/>
+                    <include name="io/dapr/it/tracing/http/Controller.class"/>
+                    <include name="io/dapr/it/tracing/http/Controller$*.class"/>
+                    <include name="io/dapr/it/tracing/http/OpenTelemetryConfig.class"/>
+                    <include name="io/dapr/it/tracing/http/OpenTelemetryConfig$*.class"/>
+                    <include name="io/dapr/it/tracing/http/OpenTelemetryInterceptor.class"/>
+                    <include name="io/dapr/it/tracing/http/OpenTelemetryInterceptor$*.class"/>
+                    <include name="io/dapr/it/tracing/http/OpenTelemetryInterceptorConfig.class"/>
+                    <include name="io/dapr/it/tracing/http/OpenTelemetryInterceptorConfig$*.class"/>
+                    <include name="io/dapr/it/tracing/grpc/TracingIT.class"/>
+                    <include name="io/dapr/it/tracing/grpc/TracingIT$*.class"/>
+                    <include name="io/dapr/it/tracing/grpc/Service.class"/>
+                    <include name="io/dapr/it/tracing/grpc/Service$*.class"/>
+                  </fileset>
+                </delete>
+              </target>
+            </configuration>
+          </execution>
+        </executions>
+      </plugin>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-resources-plugin</artifactId>
+        <version>${maven-resources-plugin.version}</version>
+        <executions>
+          <execution>
+            <id>stage-it-classes</id>
+            <phase>pre-integration-test</phase>
+            <goals><goal>copy-resources</goal></goals>
+            <configuration>
+              <outputDirectory>${project.build.directory}/it-runtime/classes</outputDirectory>
+              <resources><resource><directory>${project.build.outputDirectory}</directory></resource></resources>
+            </configuration>
+          </execution>
+          <execution>
+            <id>stage-it-test-classes</id>
+            <phase>pre-integration-test</phase>
+            <goals><goal>copy-resources</goal></goals>
+            <configuration>
+              <outputDirectory>${project.build.directory}/it-runtime/test-classes</outputDirectory>
+              <resources><resource><directory>${project.build.testOutputDirectory}</directory></resource></resources>
+            </configuration>
+          </execution>
+        </executions>
+      </plugin>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-dependency-plugin</artifactId>
+        <version>${maven-dependency-plugin.version}</version>
+        <executions>
+          <execution>
+            <id>stage-it-dependencies</id>
+            <phase>pre-integration-test</phase>
+            <goals><goal>copy-dependencies</goal></goals>
+            <configuration>
+              <includeScope>test</includeScope>
+              <includeTypes>jar</includeTypes>
+              <useRepositoryLayout>true</useRepositoryLayout>
+              <outputDirectory>${project.build.directory}/it-runtime/lib</outputDirectory>
+            </configuration>
+          </execution>
+        </executions>
+      </plugin>
       <plugin>
         <groupId>org.jacoco</groupId>
         <artifactId>jacoco-maven-plugin</artifactId>

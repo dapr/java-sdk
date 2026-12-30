@@ -17,7 +17,7 @@
     <grpc.version>1.84.0</grpc.version>
     <protobuf.version>3.25.5</protobuf.version>
     <dapr.proto.baseurl>https://raw.githubusercontent.com/dapr/dapr/v1.19.0/dapr/proto</dapr.proto.baseurl>
-    <durabletask.proto.baseurl>https://raw.githubusercontent.com/dapr/durabletask-protobuf/v0.6.0/protos</durabletask.proto.baseurl>
+    <durabletask.proto.baseurl>https://raw.githubusercontent.com/dapr/durabletask-protobuf/v0.9.0/protos</durabletask.proto.baseurl>
     <dapr.sdk.version>1.20.0-SNAPSHOT</dapr.sdk.version>
     <os-maven-plugin.version>1.7.1</os-maven-plugin.version>
     <maven-dependency-plugin.version>3.8.1</maven-dependency-plugin.version>
@@ -42,7 +42,8 @@
     <maven.compiler.target>17</maven.compiler.target>
     <maven.compiler.release>17</maven.compiler.release>
     <maven.deploy.skip>true</maven.deploy.skip>
-    <jackson.version>2.21.7</jackson.version>
+    <jackson.version>2.21.8</jackson.version>
+    <jackson3.version>3.1.8</jackson3.version>
     <gpg.skip>true</gpg.skip>
     <spotbugs.fail>true</spotbugs.fail>
     <spotbugs.exclude.filter.file>${maven.multiModuleProjectDirectory}/spotbugs-exclude.xml</spotbugs.exclude.filter.file>
@@ -52,17 +53,18 @@
     <junit-bom.version>5.11.4</junit-bom.version>
     <snakeyaml.version>2.0</snakeyaml.version>
     <testcontainers.version>2.0.5</testcontainers.version>
-    <springboot.version>4.0.8</springboot.version>
+    <springboot.version>4.1.3</springboot.version>
     <nexus-staging-maven-plugin.version>1.7.0</nexus-staging-maven-plugin.version>
     <assertj.version>3.27.7</assertj.version>
-    <opentelemetry.version>1.62.0</opentelemetry.version>
+    <opentelemetry.version>1.67.0</opentelemetry.version>
+    <opentelemetry-exporter-zipkin.version>1.64.0</opentelemetry-exporter-zipkin.version>
     <wiremock.version>3.9.1</wiremock.version>
     <jakarta.annotation.version>2.1.1</jakarta.annotation.version>
     <javax.annotation.version>1.3.2</javax.annotation.version>
     <commons-lang.version>3.18.0</commons-lang.version>
     <commons-cli.version>1.9.0</commons-cli.version>
     <commons-io.version>2.14.0</commons-io.version>
-    <commons-validator.version>1.7</commons-validator.version>
+    <commons-validator.version>1.10.1</commons-validator.version>
     <zipkin.version>3.4.0</zipkin.version>
     <microcks.version>0.3.1</microcks.version>
     <json-path.version>2.9.0</json-path.version>
@@ -83,6 +85,8 @@
     <netty.version>4.2.17.Final</netty.version>
     <!-- TODO: Remove commons-compress override once testcontainers ships with >= 1.26.0 -->
     <commons-compress.version>1.26.0</commons-compress.version>
+    <!-- TODO: Remove guava override once grpc and protobuf-java-util ship with guava >= 33.7.2 (CVE-2026-102554) -->
+    <guava.version>33.7.2-jre</guava.version>
   </properties>
 
   <distributionManagement>
@@ -147,10 +151,17 @@
         <type>pom</type>
         <scope>import</scope>
       </dependency>
+      <!-- opentelemetry-exporter-zipkin is no longer in opentelemetry-bom (last release 1.64.0).
+           Without this pin Spring Boot manages 1.55.0, which needs a class removed in OTel 1.67. -->
+      <dependency>
+        <groupId>io.opentelemetry</groupId>
+        <artifactId>opentelemetry-exporter-zipkin</artifactId>
+        <version>${opentelemetry-exporter-zipkin.version}</version>
+      </dependency>
       <dependency>
         <groupId>tools.jackson</groupId>
         <artifactId>jackson-bom</artifactId>
-        <version>3.1.7</version>
+        <version>${jackson3.version}</version>
         <type>pom</type>
         <scope>import</scope>
       </dependency>
@@ -185,15 +196,14 @@
         <version>${commons-compress.version}</version>
       </dependency>
       <dependency>
+        <groupId>com.google.guava</groupId>
+        <artifactId>guava</artifactId>
+        <version>${guava.version}</version>
+      </dependency>
+      <dependency>
         <groupId>commons-codec</groupId>
         <artifactId>commons-codec</artifactId>
         <version>1.17.2</version>
-      </dependency>
-      <!-- Spring Boot 4.0.8 still manages a vulnerable Tomcat 11.0.24 -->
-      <dependency>
-        <groupId>org.apache.tomcat.embed</groupId>
-        <artifactId>tomcat-embed-core</artifactId>
-        <version>11.0.25</version>
       </dependency>
 
       <!-- ====================================================================== -->
@@ -664,8 +674,10 @@
         </configuration>
         <executions>
           <execution>
-            <id>validate</id>
-            <phase>validate</phase>
+            <!-- Run after compile: in the validate phase there are no classes
+                 yet after a clean, so the check passes without analyzing anything. -->
+            <id>spotbugs-check</id>
+            <phase>process-classes</phase>
             <goals>
               <goal>check</goal>
             </goals>
@@ -767,17 +779,36 @@
     <module>examples</module>
     <!-- We are following test containers artifact convention on purpose, don't rename -->
     <module>testcontainers-dapr</module>
-    <module>durabletask-client</module>
   </modules>
 
   <profiles>
+    <!--
+      Used by .github/workflows/spring-boot-compat.yml to run the tests with the versions a Spring Boot
+      release manages. Set through environment variables, not -D: a -D property also overrides the
+      same-named property inside third-party POMs, which breaks the resolution of build plugins.
+    -->
+    <profile>
+      <id>spring-boot-managed-versions</id>
+      <activation>
+        <property>
+          <name>env.SPRING_BOOT_MANAGED_JACKSON_VERSION</name>
+        </property>
+      </activation>
+      <properties>
+        <jackson.version>${env.SPRING_BOOT_MANAGED_JACKSON_VERSION}</jackson.version>
+        <jackson3.version>${env.SPRING_BOOT_MANAGED_JACKSON3_VERSION}</jackson3.version>
+        <netty.version>${env.SPRING_BOOT_MANAGED_NETTY_VERSION}</netty.version>
+        <opentelemetry.version>${env.SPRING_BOOT_MANAGED_OPENTELEMETRY_VERSION}</opentelemetry.version>
+        <opentelemetry-exporter-zipkin.version>${env.SPRING_BOOT_MANAGED_OPENTELEMETRY_ZIPKIN_VERSION}</opentelemetry-exporter-zipkin.version>
+      </properties>
+    </profile>
     <profile>
       <id>integration-tests</id>
       <modules>
         <module>sdk-tests</module>
         <module>spring-boot-examples</module>
         <module>spring-boot-sdk-tests</module>
-        <module>durabletask-client</module>
+        <module>sdk-workflows</module>
       </modules>
       <build>
         <plugins>

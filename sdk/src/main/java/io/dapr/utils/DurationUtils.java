@@ -15,8 +15,25 @@ package io.dapr.utils;
 
 import java.time.Duration;
 import java.time.format.DateTimeParseException;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 public class DurationUtils {
+
+  /**
+   * Matches the duration format used by the Dapr runtime (e.g. 4h15m50s60ms). It does not include days.
+   *
+   * <p>Every part is optional, but the parts that are present must appear in this order and at least one of them
+   * must be present. A sign applies to the part it prefixes, not to the whole duration.</p>
+   */
+  private static final Pattern DAPR_DURATION_PATTERN = Pattern.compile(
+      "^(?:([+-]?\\d+)h)?(?:([+-]?\\d+)m)?(?:([+-]?\\d+)s)?(?:([+-]?\\d+)ms)?$");
+
+  /**
+   * Matches the repetitions prefix of an ISO 8601 duration (e.g. R5 in R5/PT10S). The number of repetitions is
+   * optional.
+   */
+  private static final Pattern ISO8601_REPETITIONS_PATTERN = Pattern.compile("R\\d*");
 
   /**
    * Converts time from the String format used by Dapr into a Duration.
@@ -26,6 +43,7 @@ public class DurationUtils {
    *
    * @param valueString A String representing time in the Dapr runtime's format (e.g. 4h15m50s60ms).
    * @return A Duration
+   * @throws IllegalArgumentException if valueString is null or is not a valid duration.
    */
   public static Duration convertDurationFromDaprFormat(String valueString) {
     // Convert the format returned by the Dapr runtime into Duration
@@ -36,50 +54,40 @@ public class DurationUtils {
     if (valueString.startsWith("R") || valueString.startsWith("P")) {
       return convertDurationFromIso8601Format(valueString);
     }
+    if (valueString.isEmpty() || valueString.equals("0")) {
+      return Duration.ZERO;
+    }
+
+    // The whole string must be consumed, so that trailing characters are not silently discarded.
+    Matcher matcher = DAPR_DURATION_PATTERN.matcher(valueString);
+    if (!matcher.matches()) {
+      throw new IllegalArgumentException("unsupported duration: " + valueString);
+    }
+
     Duration parsedDuration = Duration.ZERO;
-    int hourIndex = valueString.indexOf('h');
-    // Get first occurrence of "m"
-    int minuteIndex = valueString.indexOf('m');
-    // Check if that is not "ms"
-    if (minuteIndex != -1 && valueString.length() > minuteIndex + 1 && valueString.charAt(minuteIndex + 1) == 's') {
-      // condition satisfied when "m" is part of the string "ms"
-      minuteIndex = -1;
-    }
-    // Get first occurrence of "s"
-    int secondIndex = valueString.indexOf('s');
-    if (secondIndex != -1 && valueString.charAt(secondIndex - 1) == 'm') {
-      // condition satisfied when "s" is part of the string "ms"
-      secondIndex = -1;
-    }
-    // Declaring it final to skip checkstyle issues
-    final int milliIndex = valueString.indexOf("ms");
+    try {
+      if (matcher.group(1) != null) {
+        int hours = Integer.parseInt(matcher.group(1));
+        int days = hours / 24;
+        hours = hours % 24;
+        parsedDuration = parsedDuration.plusDays(days)
+            .plusHours(hours);
+      }
 
-    if (hourIndex != -1) {
-      String hoursSpan = valueString.substring(0, hourIndex);
+      if (matcher.group(2) != null) {
+        parsedDuration = parsedDuration.plusMinutes(Integer.parseInt(matcher.group(2)));
+      }
 
-      int hours = Integer.parseInt(hoursSpan);
-      int days = hours / 24;
-      hours = hours % 24;
-      parsedDuration = parsedDuration.plusDays(days)
-          .plusHours(hours);
-    }
+      if (matcher.group(3) != null) {
+        parsedDuration = parsedDuration.plusSeconds(Integer.parseInt(matcher.group(3)));
+      }
 
-    if (minuteIndex != -1) {
-      String minutesSpan = valueString.substring(hourIndex + 1, minuteIndex);
-      int minutes = Integer.parseInt(minutesSpan);
-      parsedDuration = parsedDuration.plusMinutes(minutes);
-    }
-
-    if (secondIndex != -1) {
-      String secondsSpan = valueString.substring(minuteIndex + 1, secondIndex);
-      int seconds = Integer.parseInt(secondsSpan);
-      parsedDuration = parsedDuration.plusSeconds(seconds);
-    }
-
-    if (milliIndex != -1) {
-      String millisecondsSpan = valueString.substring(secondIndex + 1, milliIndex);
-      int milliseconds = Integer.parseInt(millisecondsSpan);
-      parsedDuration = parsedDuration.plusMillis(milliseconds);
+      if (matcher.group(4) != null) {
+        parsedDuration = parsedDuration.plusMillis(Integer.parseInt(matcher.group(4)));
+      }
+    } catch (NumberFormatException e) {
+      // A part does not fit in an int.
+      throw new IllegalArgumentException("unsupported duration: " + valueString, e);
     }
 
     return parsedDuration;
@@ -161,6 +169,10 @@ public class DurationUtils {
     String durationPart = valueString;
     if (durationPart.startsWith("R")) {
       int separator = durationPart.indexOf('/');
+      String repetitions = separator == -1 ? durationPart : durationPart.substring(0, separator);
+      if (!ISO8601_REPETITIONS_PATTERN.matcher(repetitions).matches()) {
+        throw new IllegalArgumentException("unsupported ISO 8601 duration: " + valueString);
+      }
       durationPart = separator == -1 ? "" : durationPart.substring(separator + 1);
     }
     if (durationPart.isEmpty()) {

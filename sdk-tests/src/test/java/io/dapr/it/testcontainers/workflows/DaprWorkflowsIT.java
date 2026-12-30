@@ -121,6 +121,26 @@ public class DaprWorkflowsIT {
   }
 
   @Test
+  public void testRerunPastDetachedWorkflowDoesNotScheduleItAgain() throws Exception {
+    Duration timeout = Duration.ofSeconds(20);
+    String instanceId = workflowClient.scheduleNewWorkflow(DetachedRerunWorkflow.class);
+    WorkflowState source = workflowClient.waitForWorkflowCompletion(instanceId, timeout, true);
+    assertEquals(WorkflowRuntimeStatus.FAILED, source.getRuntimeStatus());
+
+    String detachedInstanceId = instanceId + "-0";
+    workflowClient.waitForWorkflowCompletion(detachedInstanceId, timeout, false);
+
+    // Event 0 is the "before" activity, 1 the detached workflow, 2 the "after" activity.
+    String rerunInstanceId = workflowClient.rerunWorkflowFromEvent(instanceId, 2);
+    WorkflowState rerun = workflowClient.waitForWorkflowCompletion(rerunInstanceId, timeout, true);
+
+    assertEquals(WorkflowRuntimeStatus.COMPLETED, rerun.getRuntimeStatus());
+    // The rerun replays under a new instance ID, yet it must see the detached workflow that already exists.
+    assertEquals(detachedInstanceId, rerun.readOutputAs(String.class));
+    assertEquals(java.util.Set.of(detachedInstanceId), DetachedTargetWorkflow.STARTED_INSTANCE_IDS);
+  }
+
+  @Test
   public void testSuspendAndResumeWorkflows() throws Exception {
     TestWorkflowPayload payload = new TestWorkflowPayload(new ArrayList<>());
     String instanceId = workflowClient.scheduleNewWorkflow(TestWorkflow.class, payload);

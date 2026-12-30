@@ -31,17 +31,22 @@ jobs:
       fail-fast: false # Keep running if one leg fails.
       matrix:
         java: [ 17, 21, 25 ]
+        dapr_ref: [ '' ]
+        include:
+          - java: 17
+            dapr_ref: master
+    # The dapr master leg tracks a moving target, so it must not block the release legs.
+    continue-on-error: ${{ matrix.dapr_ref != '' }}
     env:
-      GOVER: "1.20"
       GOOS: linux
       GOARCH: amd64
       GOPROXY: https://proxy.golang.org
       JDK_VER: ${{ matrix.java }}
       DAPR_CLI_VER: 1.19.0-rc.1
-      DAPR_RUNTIME_VER: 1.19.0
+      DAPR_RUNTIME_VER: 1.19.1
       DAPR_INSTALL_URL: https://raw.githubusercontent.com/dapr/cli/v1.19.0-rc.1/install/install.sh
       DAPR_CLI_REF:
-      DAPR_REF:
+      DAPR_REF: ${{ matrix.dapr_ref }}
     steps:
       - uses: actions/checkout@v7
       - name: Set up OpenJDK ${{ env.JDK_VER }}
@@ -53,11 +58,6 @@ jobs:
         run: docker version
       - name: Set up Dapr CLI
         run: wget -q ${{ env.DAPR_INSTALL_URL }} -O - | /bin/bash -s ${{ env.DAPR_CLI_VER }}
-      - name: Set up Go ${{ env.GOVER }}
-        if: env.DAPR_REF != '' || env.DAPR_CLI_REF != ''
-        uses: actions/setup-go@v7
-        with:
-          go-version: ${{ env.GOVER }}
       - name: Checkout Dapr CLI repo to override dapr command.
         uses: actions/checkout@v7
         if: env.DAPR_CLI_REF != ''
@@ -72,6 +72,12 @@ jobs:
           repository: dapr/dapr
           ref: ${{ env.DAPR_REF }}
           path: dapr
+      - name: Set up Go
+        if: env.DAPR_REF != '' || env.DAPR_CLI_REF != ''
+        uses: actions/setup-go@v7
+        with:
+          # Match the exact Go version the checked-out repo requires, so a patch bump in its go.mod does not break the build.
+          go-version-file: ${{ env.DAPR_REF != '' && 'dapr/go.mod' || 'cli/go.mod' }}
       - name: Build and override dapr cli with referenced commit.
         if: env.DAPR_CLI_REF != ''
         run: |
@@ -103,7 +109,13 @@ jobs:
         run: |
           docker stop dapr_placement
           cd dapr
-          ./dist/linux_amd64/release/placement &
+          ./dist/linux_amd64/release/placement --healthz-port 58080 --metrics-port 59090 &
+      - name: Override scheduler service.
+        if: env.DAPR_REF != ''
+        run: |
+          docker stop dapr_scheduler
+          cd dapr
+          ./dist/linux_amd64/release/scheduler --etcd-data-dir /tmp/dapr-scheduler --override-broadcast-host-port=localhost:50006 --etcd-client-listen-address=0.0.0.0 --healthz-port 58081 --metrics-port 59091 &
       - name: Install utilities dependencies
         run: |
           echo "PATH=$PATH:$HOME/.local/bin" >> $GITHUB_ENV
@@ -122,9 +134,13 @@ jobs:
           command: |
             set -e
             (cd examples && mm.py ./src/main/java/io/dapr/examples/crypto/README.md)
+            (cd examples && mm.py ./src/main/java/io/dapr/examples/binarystore/README.md)
+            (cd examples && mm.py ./src/main/java/io/dapr/examples/vector/README.md)
+            (cd examples && mm.py ./src/main/java/io/dapr/examples/search/README.md)
             (cd examples && mm.py ./src/main/java/io/dapr/examples/workflows/README.md)
             (cd spring-boot-examples/pubsub && mm.py README.md)
             (cd spring-boot-examples/workflows/patterns && mm.py README.md)
+            (cd spring-boot-examples/workflows/event-workflow && mm.py README.md)
             (cd examples && mm.py ./src/main/java/io/dapr/examples/jobs/README.md)
             (cd examples && mm.py ./src/main/java/io/dapr/examples/conversation/README.md)
             (cd examples && mm.py ./src/main/java/io/dapr/examples/invoke/http/README.md)
@@ -140,3 +156,9 @@ jobs:
             (cd examples && mm.py ./src/main/java/io/dapr/examples/actors/README.md)
             (cd examples && mm.py ./src/main/java/io/dapr/examples/querystate/README.md)
             (cd examples && mm.py ./src/main/java/io/dapr/examples/pubsub/stream/README.md)
+      - name: Validate examples that need dapr master
+        if: env.DAPR_REF != ''
+        run: |
+          set -e
+          (cd examples && mm.py ./src/main/java/io/dapr/examples/workflows/schedule/README.md)
+          (cd examples && mm.py ./src/main/java/io/dapr/examples/workflows/ordering/README.md)
