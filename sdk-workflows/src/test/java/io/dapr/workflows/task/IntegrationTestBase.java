@@ -8,32 +8,99 @@
  * distributed under the License is distributed on an "AS IS" BASIS,
  * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  * See the License for the specific language governing permissions and
-limitations under the License.
-*/
+ * limitations under the License.
+ */
 
 package io.dapr.workflows.task;
 
+import io.dapr.workflows.task.client.DurableTaskClient;
+import io.dapr.workflows.task.client.DurableTaskGrpcClientBuilder;
 import io.dapr.workflows.task.orchestration.TaskOrchestrationFactory;
 import io.dapr.workflows.task.worker.DurableTaskGrpcWorker;
 import io.dapr.workflows.task.worker.DurableTaskGrpcWorkerBuilder;
 import io.grpc.Channel;
+import io.grpc.ManagedChannel;
+import io.grpc.ManagedChannelBuilder;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.TestInstance;
 
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
 
+@TestInstance(TestInstance.Lifecycle.PER_CLASS)
 public class IntegrationTestBase {
   protected static final Duration defaultTimeout = Duration.ofSeconds(10);
 
-  // All tests that create a server should save it to this variable for proper shutdown
-  private DurableTaskGrpcWorker server;
+  private final DurableTaskBackend backend = new DurableTaskBackend();
+  private final List<AutoCloseable> resources = new ArrayList<>();
+
+  @BeforeAll
+  void startBackend() {
+    this.backend.start(getClass().getSimpleName());
+  }
+
+  @AfterAll
+  void stopBackend() {
+    try {
+      shutdown();
+    } catch (RuntimeException | Error failure) {
+      try {
+        this.backend.close();
+      } catch (RuntimeException | Error cleanupFailure) {
+        failure.addSuppressed(cleanupFailure);
+      }
+      throw failure;
+    }
+    this.backend.close();
+  }
 
   @AfterEach
   public void shutdown() {
-    if (this.server != null) {
-      this.server.stop();
+    RuntimeException failure = null;
+    for (int i = this.resources.size() - 1; i >= 0; i--) {
+      try {
+        this.resources.get(i).close();
+      } catch (Exception resourceFailure) {
+        if (failure == null) {
+          failure = new IllegalStateException("Could not close workflow test resource", resourceFailure);
+        } else {
+          failure.addSuppressed(resourceFailure);
+        }
+      }
+    }
+    this.resources.clear();
+    try {
+      this.backend.closeChannels();
+    } catch (RuntimeException channelFailure) {
+      if (failure == null) {
+        failure = channelFailure;
+      } else {
+        failure.addSuppressed(channelFailure);
+      }
+    }
+    if (failure != null) {
+      throw failure;
     }
   }
 
+  protected DurableTaskClient createClient() {
+    DurableTaskClient client = new DurableTaskGrpcClientBuilder()
+        .grpcChannel(trackChannel(createChannelBuilder().build()))
+        .build();
+    this.resources.add(client);
+    return client;
+  }
+
+  protected ManagedChannelBuilder<?> createChannelBuilder() {
+    return this.backend.channelBuilder();
+  }
+
+  protected ManagedChannel trackChannel(ManagedChannel channel) {
+    return this.backend.trackChannel(channel);
+  }
 
   protected TestDurableTaskWorkerBuilder createWorkerBuilder() {
     return new TestDurableTaskWorkerBuilder();
@@ -41,14 +108,18 @@ public class IntegrationTestBase {
 
   public class TestDurableTaskWorkerBuilder {
     final DurableTaskGrpcWorkerBuilder innerBuilder;
+    private Channel channel;
 
     private TestDurableTaskWorkerBuilder() {
       this.innerBuilder = new DurableTaskGrpcWorkerBuilder();
     }
 
     public DurableTaskGrpcWorker buildAndStart() {
+      if (this.channel == null) {
+        this.innerBuilder.grpcChannel(trackChannel(createChannelBuilder().build()));
+      }
       DurableTaskGrpcWorker server = this.innerBuilder.build();
-      IntegrationTestBase.this.server = server;
+      IntegrationTestBase.this.resources.add(server);
       server.start();
       return server;
     }
@@ -63,6 +134,7 @@ public class IntegrationTestBase {
      * {@link io.grpc.ClientInterceptor} and observe what the sidecar actually puts on the wire.
      */
     public TestDurableTaskWorkerBuilder grpcChannel(Channel channel) {
+      this.channel = channel;
       this.innerBuilder.grpcChannel(channel);
       return this;
     }

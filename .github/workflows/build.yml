@@ -75,15 +75,14 @@ jobs:
         path: durabletask-sidecar
 
     # TODO: Move the sidecar into a central image repository
-    - name: Initialize Durable Task Sidecar
-      run: docker run -d --name durabletask-sidecar -p 4001:4001 --rm -i $(docker build -q ./durabletask-sidecar)
-
-    - name: Display Durable Task Sidecar Logs
-      run: nohup docker logs --since=0 durabletask-sidecar > durabletask-sidecar.log 2>&1 &
-
-      # wait for 10 seconds, so sidecar container can be fully up, this will avoid intermittent failing issues for integration tests causing by failed to connect to sidecar
-    - name: Wait for 10 seconds
-      run: sleep 10
+    - name: Build Durable Task Sidecar
+      id: durabletask_backend
+      run: |
+        image=$(docker build -q ./durabletask-sidecar)
+        source=$(git -C durabletask-sidecar rev-parse HEAD)
+        echo "image=$image" >> "$GITHUB_OUTPUT"
+        echo "source=$source" >> "$GITHUB_OUTPUT"
+        echo "Durable Task backend source=$source image=$image"
 
     - name: Integration Tests For Workflows
       uses: nick-fields/retry@v4
@@ -93,17 +92,20 @@ jobs:
         retry_wait_seconds: 15
         # jacoco.skip: this profile skips surefire, so there is no unit-test coverage to
         # measure here. The gate is enforced in the "Unit tests" job, which runs surefire.
-        command: ./mvnw -B -pl sdk-workflows -Pintegration-tests -Djacoco.skip=true clean dependency:copy-dependencies verify
-
-    - name: Kill Durable Task Sidecar
-      run: docker rm -f durabletask-sidecar || true
+        command: >-
+          ./mvnw -B -pl sdk-workflows -Pintegration-tests -Djacoco.skip=true
+          "-Ddurabletask.backend.image=${{ steps.durabletask_backend.outputs.image }}"
+          "-Ddurabletask.backend.source=${{ steps.durabletask_backend.outputs.source }}"
+          clean dependency:copy-dependencies verify
 
     - name: Upload Durable Task Sidecar Logs
       if: always()
       uses: actions/upload-artifact@v7
       with:
         name: Durable Task Sidecar Logs
-        path: durabletask-sidecar.log
+        path: |
+          sdk-workflows/target/durabletask-backend/
+          sdk-workflows/target/failsafe-reports/
 
   build:
     name: "Build jdk:${{ matrix.java }} sb:${{ matrix.spring-boot-display-version }} exp:${{ matrix.experimental }}"

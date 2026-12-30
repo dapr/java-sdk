@@ -15,11 +15,9 @@ package io.dapr.workflows.task;
 
 import io.dapr.workflows.client.WorkflowRuntimeStatus;
 import io.dapr.workflows.task.client.DurableTaskClient;
-import io.dapr.workflows.task.client.DurableTaskGrpcClientBuilder;
 import io.dapr.workflows.task.client.OrchestrationMetadata;
 import io.dapr.workflows.task.worker.DurableTaskGrpcWorker;
 import io.grpc.ManagedChannel;
-import io.grpc.ManagedChannelBuilder;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
@@ -91,11 +89,9 @@ class StatefulHistoryIT extends IntegrationTestBase {
     final String activityName = "PlusOne";
 
     WorkItemObserver observer = new WorkItemObserver();
-    ManagedChannel channel = ManagedChannelBuilder
-        .forAddress("127.0.0.1", 4001)
-        .usePlaintext()
+    ManagedChannel channel = trackChannel(createChannelBuilder()
         .intercept(observer)
-        .build();
+        .build());
 
     try {
       DurableTaskGrpcWorker worker = this.createWorkerBuilder()
@@ -111,7 +107,7 @@ class StatefulHistoryIT extends IntegrationTestBase {
           .addActivity(activityName, ctx -> ctx.getInput(Integer.class) + 1)
           .buildAndStart();
 
-      DurableTaskClient client = new DurableTaskGrpcClientBuilder().build();
+      DurableTaskClient client = createClient();
       try (worker; client) {
         String instanceId = client.scheduleNewOrchestrationInstance(orchestratorName, 0);
         OrchestrationMetadata instance = client.waitForInstanceCompletion(instanceId, COMPLETION_TIMEOUT, true);
