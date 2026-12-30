@@ -14,9 +14,11 @@ limitations under the License.
 package io.dapr.actors.runtime;
 
 import io.dapr.actors.ActorId;
+import io.dapr.actors.internal.ActorReentrancyContext;
 import io.dapr.serializer.DaprObjectSerializer;
 import io.dapr.utils.TypeRef;
 import reactor.core.publisher.Mono;
+import reactor.core.publisher.SignalType;
 import reactor.util.context.ContextView;
 
 import java.io.IOException;
@@ -25,6 +27,8 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
@@ -351,20 +355,21 @@ class ActorManager<T extends AbstractActor> {
    * @return Asynchronous object response.
    */
   private Mono<Object> invokeMethod(AbstractActor actor, Method method, Object input) {
-    return Mono.fromSupplier(() -> {
-      try {
-        if (method.getParameterCount() == 0) {
-          return method.invoke(actor);
-        } else {
-          // Actor methods must have a one or no parameter, which is guaranteed at this point.
-          return method.invoke(actor, input);
-        }
-      } catch (RuntimeException e) {
-        throw e;
-      } catch (Exception e) {
-        throw new RuntimeException(e);
-      }
-    });
+    return Mono.deferContextual(context -> Mono.fromSupplier(() ->
+        ActorReentrancyContext.withReentrancyId(ActorReentrancyContext.getReentrancyId(context), () -> {
+          try {
+            if (method.getParameterCount() == 0) {
+              return method.invoke(actor);
+            } else {
+              // Actor methods must have a one or no parameter, which is guaranteed at this point.
+              return method.invoke(actor, input);
+            }
+          } catch (RuntimeException e) {
+            throw e;
+          } catch (Exception e) {
+            throw new RuntimeException(e);
+          }
+        })));
   }
 
   /**
@@ -376,16 +381,19 @@ class ActorManager<T extends AbstractActor> {
    * @return Asynchronous object response.
    */
   private Mono<Object> invokeMonoMethod(AbstractActor actor, Method method, Object input) {
-    try {
-      if (method.getParameterCount() == 0) {
-        return (Mono<Object>) method.invoke(actor);
-      } else {
-        // Actor methods must have a one or no parameter, which is guaranteed at this point.
-        return (Mono<Object>) method.invoke(actor, input);
-      }
-    } catch (Exception e) {
-      return Mono.error(e);
-    }
+    return Mono.deferContextual(context -> ActorReentrancyContext.withReentrancyId(
+        ActorReentrancyContext.getReentrancyId(context), () -> {
+          try {
+            if (method.getParameterCount() == 0) {
+              return (Mono<Object>) method.invoke(actor);
+            } else {
+              // Actor methods must have a one or no parameter, which is guaranteed at this point.
+              return (Mono<Object>) method.invoke(actor, input);
+            }
+          } catch (Exception e) {
+            return Mono.error(e);
+          }
+        }));
   }
 
   /**
@@ -419,11 +427,42 @@ class ActorManager<T extends AbstractActor> {
             actor.rollback(false);
             return throwable;
           })
-          .then(actor.onPreActorMethodInternal(context))
-          .then((Mono<Object>) func.apply(actor))
-          .switchIfEmpty(actor.onPostActorMethodInternal(context, this.checkLive(active)))
-          .flatMap(r -> actor.onPostActorMethodInternal(context, this.checkLive(active)).thenReturn(r))
-          .map(o -> (R) o);
+          .then(Mono.defer(() -> {
+            AtomicBoolean callStarted = new AtomicBoolean();
+            AtomicBoolean callCompleted = new AtomicBoolean();
+            AtomicReference<ActorStateManager.StateChangeSnapshot> stateSnapshot = new AtomicReference<>();
+            Runnable completeCall = () -> {
+              if (callStarted.get() && callCompleted.compareAndSet(false, true)) {
+                actor.completeActorMethodCall();
+              }
+            };
+            return Mono.defer(() -> {
+              stateSnapshot.set(actor.snapshotState());
+              return actor.onPreActorMethodInternal(context)
+                  .then(Mono.fromRunnable(() -> callStarted.set(true)))
+                  .then((Mono<Object>) func.apply(actor))
+                  .switchIfEmpty(actor.onPostActorMethodInternal(context, this.checkLive(active)))
+                  .flatMap(r -> actor.onPostActorMethodInternal(context, this.checkLive(active)).thenReturn(r))
+                  .map(o -> (R) o);
+            })
+                .doOnError(throwable -> {
+                  ActorStateManager.StateChangeSnapshot snapshot = stateSnapshot.get();
+                  if (snapshot != null) {
+                    actor.restoreState(snapshot);
+                  }
+                  completeCall.run();
+                })
+                .doOnSuccess(result -> completeCall.run())
+                .doFinally(signal -> {
+                  if (signal == SignalType.CANCEL) {
+                    ActorStateManager.StateChangeSnapshot snapshot = stateSnapshot.get();
+                    if (snapshot != null) {
+                      actor.restoreState(snapshot);
+                    }
+                  }
+                  completeCall.run();
+                });
+          }));
     } catch (Exception e) {
       return Mono.error(e);
     }

@@ -35,6 +35,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import java.util.stream.IntStream;
 
@@ -412,6 +413,24 @@ public class ActorManagerTest {
     Assertions.assertEquals(executeSayMethod(
       this.context.getObjectSerializer().deserialize(message, TypeRef.STRING)),
       this.context.getObjectSerializer().deserialize(response, TypeRef.STRING));
+  }
+
+  @Test
+  public void invokeAgainFromResponseSubscriber() throws Exception {
+    ActorId actorId = newActorId();
+    byte[] message = this.context.getObjectSerializer().serialize("something");
+    AtomicReference<Throwable> secondCallFailure = new AtomicReference<>();
+    this.manager.activateActor(actorId).block();
+
+    this.manager.invokeMethod(actorId, "say", message).subscribe(response -> {
+      try {
+        this.manager.invokeMethod(actorId, "say", message).block();
+      } catch (Throwable t) {
+        secondCallFailure.set(t);
+      }
+    });
+
+    Assertions.assertNull(secondCallFailure.get());
   }
 
   @Test

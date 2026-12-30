@@ -18,6 +18,7 @@ import io.dapr.utils.TypeRef;
 import reactor.core.publisher.Mono;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.NoSuchElementException;
@@ -297,6 +298,15 @@ public class ActorStateManager {
     this.stateChangeTracker.clear();
   }
 
+  StateChangeSnapshot snapshot() {
+    return new StateChangeSnapshot(new HashMap<>(this.stateChangeTracker));
+  }
+
+  void restore(StateChangeSnapshot snapshot) {
+    this.stateChangeTracker.clear();
+    this.stateChangeTracker.putAll(snapshot.changes);
+  }
+
   /**
    * Commits the current cached values after successful save.
    */
@@ -336,6 +346,14 @@ public class ActorStateManager {
     private StateChangeMetadata(ActorStateChangeKind kind, Object value) {
       this.kind = kind;
       this.value = value;
+    }
+  }
+
+  static final class StateChangeSnapshot {
+    private final Map<String, StateChangeMetadata> changes;
+
+    private StateChangeSnapshot(Map<String, StateChangeMetadata> changes) {
+      this.changes = changes;
     }
   }
 }
