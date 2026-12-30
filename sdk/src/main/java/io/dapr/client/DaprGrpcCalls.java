@@ -16,9 +16,12 @@ package io.dapr.client;
 import io.dapr.exceptions.DaprException;
 import io.dapr.internal.exceptions.DaprHttpException;
 import io.dapr.internal.grpc.DaprClientGrpcInterceptors;
+import io.dapr.internal.opentelemetry.OpenTelemetryContext;
 import io.dapr.internal.resiliency.RetryPolicy;
 import io.dapr.v1.DaprGrpc;
 import io.grpc.Metadata;
+import io.grpc.stub.ClientCallStreamObserver;
+import io.grpc.stub.ClientResponseObserver;
 import io.grpc.stub.StreamObserver;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.FluxSink;
@@ -26,10 +29,14 @@ import reactor.core.publisher.Mono;
 import reactor.core.publisher.MonoSink;
 import reactor.util.context.ContextView;
 
+import java.util.concurrent.CompletableFuture;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
+import java.util.function.Function;
 
 /**
- * Turns async gRPC calls to the Dapr sidecar into Reactor types, with the client's interceptors and retry policy.
+ * Turns async gRPC calls to the Dapr sidecar into Reactor types or futures, with the client's interceptors and
+ * retry policy.
  */
 final class DaprGrpcCalls {
 
@@ -93,6 +100,73 @@ final class DaprGrpcCalls {
   <T> Flux<T> createFlux(Metadata metadata, Consumer<StreamObserver<T>> consumer) {
     return retryPolicy.apply(
         Flux.create(sink -> DaprException.wrap(() -> consumer.accept(createStreamObserver(sink, metadata))).run()));
+  }
+
+  /**
+   * Stops retrying the calls made with {@link #createFuture}. Those that wait for a retry fail at once.
+   * Attempts in progress are left to finish.
+   */
+  void close() {
+    this.retryPolicy.close();
+  }
+
+  /**
+   * Runs a unary gRPC call and returns its response as a future.
+   *
+   * <p>The W3C trace context and baggage of the current OpenTelemetry context are read once, on the
+   * calling thread, and sent with every attempt. Completing or cancelling the returned future stops
+   * any pending retry and cancels the active gRPC call.
+   *
+   * @param call Starts the call on the intercepted stub, reporting to the given observer.
+   * @param mapper Converts the response into the result.
+   * @param <T> Type of the response.
+   * @param <R> Type of the result.
+   * @return Future with the result, failed with a {@link DaprException} on error.
+   */
+  <T, R> CompletableFuture<R> createFuture(
+      BiConsumer<DaprGrpc.DaprStub, StreamObserver<T>> call, Function<T, R> mapper) {
+    ContextView context = OpenTelemetryContext.current();
+    return retryPolicy.apply(() -> {
+      CompletableFuture<T> future = new CompletableFuture<>();
+      try {
+        call.accept(intercept(context), createStreamObserver(future));
+      } catch (Exception e) {
+        future.completeExceptionally(DaprException.propagate(e));
+      }
+      return future;
+    }, mapper);
+  }
+
+  private <T> StreamObserver<T> createStreamObserver(CompletableFuture<T> future) {
+    return new ClientResponseObserver<Object, T>() {
+      private T response;
+
+      @Override
+      public void beforeStart(ClientCallStreamObserver<Object> call) {
+        future.whenComplete((value, error) -> {
+          if (future.isCancelled()) {
+            call.cancel("The future of the call was completed or cancelled.", null);
+          }
+        });
+      }
+
+      @Override
+      public void onNext(T value) {
+        // The call can still fail after sending its response, so the future waits for the final status.
+        this.response = value;
+      }
+
+      @Override
+      public void onError(Throwable t) {
+        future.completeExceptionally(
+            DaprException.propagate(DaprHttpException.fromGrpcExecutionException(null, t)));
+      }
+
+      @Override
+      public void onCompleted() {
+        future.complete(this.response);
+      }
+    };
   }
 
   private <T> StreamObserver<T> createStreamObserver(MonoSink<T> sink, Metadata grpcMetadata) {

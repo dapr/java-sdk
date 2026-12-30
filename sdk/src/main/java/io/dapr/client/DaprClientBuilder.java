@@ -156,6 +156,24 @@ public class DaprClientBuilder {
   }
 
   /**
+   * Build an instance of the client whose methods return {@link java.util.concurrent.CompletableFuture}.
+   *
+   * <p>The client opens its own gRPC channel. Close it when it is no longer needed.
+   *
+   * @return an instance of the setup client
+   */
+  public DaprAsyncClient buildAsyncClient() {
+    Properties properties = new Properties(this.propertyOverrides);
+    ManagedChannel channel = NetworkUtils.buildGrpcManagedChannel(properties);
+    return new DaprAsyncClientImpl(
+        new GrpcChannelFacade(channel),
+        DaprGrpc.newStub(channel),
+        this.stateSerializer,
+        this.resiliencyOptions,
+        properties.getValue(Properties.API_TOKEN));
+  }
+
+  /**
    * Creates an instance of the GRPC Client.
    *
    * @return the GRPC Client.
