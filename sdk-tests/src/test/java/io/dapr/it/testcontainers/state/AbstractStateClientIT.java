@@ -27,6 +27,7 @@ import io.dapr.client.domain.query.Query;
 import io.dapr.client.domain.query.Sorting;
 import io.dapr.client.domain.query.filters.EqFilter;
 import io.dapr.exceptions.DaprException;
+import io.dapr.exceptions.StateEtagMismatchException;
 import io.dapr.it.state.MyData;
 import org.junit.jupiter.api.Test;
 import reactor.core.publisher.Mono;
@@ -429,7 +430,7 @@ public abstract class AbstractStateClientIT {
     saveResponse = daprClient.saveState(STATE_STORE_NAME, stateKey, "99999999999999", data, null);
 
     Mono<Void> finalSaveResponse = saveResponse;
-    assertThrows(RuntimeException.class, finalSaveResponse::block);
+    assertThrows(StateEtagMismatchException.class, finalSaveResponse::block);
   }
 
   @Test
@@ -502,7 +503,7 @@ public abstract class AbstractStateClientIT {
     //Create deferred action to delete an state sending the incorrect etag
     Mono<Void> deleteResponse = daprClient.deleteState(STATE_STORE_NAME, stateKey, "99999999999", null);
     //execute the delete of the state, this should throw an exception
-    assertThrows(RuntimeException.class, deleteResponse::block);
+    assertThrows(StateEtagMismatchException.class, deleteResponse::block);
   }
 
   @Test
@@ -554,7 +555,7 @@ public abstract class AbstractStateClientIT {
     //throws an exception, the state was already updated
 
     Mono<Void> finalSaveResponse2 = saveResponse;
-    assertThrows(RuntimeException.class, () -> finalSaveResponse2.block());
+    assertThrows(StateEtagMismatchException.class, () -> finalSaveResponse2.block());
 
     response = daprClient.getState(STATE_STORE_NAME, new State(stateKey, null, stateOptions), MyData.class);
     State<MyData> myLastDataResponse = response.block();

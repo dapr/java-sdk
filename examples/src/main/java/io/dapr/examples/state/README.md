@@ -105,14 +105,9 @@ public class StateClient {
         // delete state API
         try {
           client.deleteState(STATE_STORE_NAME, FIRST_KEY_NAME, "100", null).block();
-        } catch (DaprException ex) {
-          if (ex.getErrorCode().equals(Status.Code.ABORTED.toString())) {
-            // Expected error due to etag mismatch.
-            System.out.println(String.format("Expected failure. %s ", ex.getMessage()));
-          } else {
-            System.out.println("Unexpected exception.");
-            throw ex;
-          }
+        } catch (StateEtagMismatchException ex) {
+          // Expected error due to etag mismatch.
+          System.out.println(String.format("Expected failure. %s", ex.getErrorCode()));
         }
 
         System.out.println("Trying to delete again with correct etag.");
@@ -145,7 +140,7 @@ This example performs multiple operations:
 * `client.getState(...)` operation in order to retrieve back the persisted state using the same key. 
 * `client.executeStateTransaction(...)` operation in order to update existing state and add new state. 
 * `client.getBulkState(...)` operation in order to retrieve back the persisted states using the same keys.
-* `client.deleteState(...)` operation to remove one of the persisted states. An example of etag mismatch error is if something other than the current etag is added to request.
+* `client.deleteState(...)` operation to remove one of the persisted states. If the request has an etag other than the current one, it throws a `StateEtagMismatchException`. `client.saveState(...)` and `client.saveBulkState(...)` do the same.
 * `client.executeStateTransaction(...)` operation in order to remove the other persisted state.
 
 Finally, the code tries to retrieve the deleted states, which should not be found. 
@@ -198,7 +193,7 @@ StateKeyValue{key='myKey', value=my message updated, etag='2', metadata={'{}'}, 
 StateKeyValue{key='myKey2', value=test message, etag='1', metadata={'{}'}, error='null', options={'null'}}
 Deleting states...
 Verify delete key request is aborted if an etag different from stored is passed.
-Expected failure. ABORTED: failed deleting state with key myKey: possible etag mismatch. error from state store: ERR Error running script (call to f_9b5da7354cb61e2ca9faff50f6c43b81c73c0b94): @user_script:1: user_script:1: failed to delete Tailmad-Fang||myKey 
+Expected failure. ABORTED
 Trying to delete again with correct etag.
 Trying to retrieve deleted states: 
 StateKeyValue{key='myKey', value=null, etag='null', metadata={'{}'}, error='null', options={'null'}}

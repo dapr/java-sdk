@@ -42,7 +42,9 @@ import io.dapr.client.domain.SubscriptionMetadata;
 import io.dapr.client.domain.TransactionalStateOperation;
 import io.dapr.client.domain.UnsubscribeConfigurationRequest;
 import io.dapr.client.domain.UnsubscribeConfigurationResponse;
+import io.dapr.exceptions.DaprErrorDetails;
 import io.dapr.exceptions.DaprException;
+import io.dapr.exceptions.StateEtagMismatchException;
 import io.dapr.serializer.DaprObjectSerializer;
 import io.dapr.serializer.DefaultObjectSerializer;
 import io.dapr.utils.TypeRef;
@@ -98,6 +100,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -1403,6 +1406,73 @@ public class DaprClientGrpcTest {
         "UNKNOWN",
         "UNKNOWN: java.lang.RuntimeException: An Exception",
         () -> result.block());
+  }
+
+  @Test
+  public void stateEtagMismatchTest() {
+    StatusRuntimeException aborted = newStatusRuntimeException("ABORTED", "possible etag mismatch",
+        com.google.rpc.Status.newBuilder()
+            .addDetails(Any.pack(com.google.rpc.ErrorInfo.newBuilder().setReason("ERR_STATE_SAVE").build()))
+            .build());
+    failStateCalls(aborted);
+
+    for (Mono<Void> call : stateCallsWithEtag()) {
+      StateEtagMismatchException exception = assertThrows(StateEtagMismatchException.class, call::block);
+      // The same values as in the DaprException that was thrown before.
+      DaprException expected = (DaprException) DaprException.propagate(new ExecutionException(aborted));
+      assertEquals("ABORTED", exception.getErrorCode());
+      assertEquals("ABORTED: possible etag mismatch", exception.getMessage());
+      assertEquals(expected.getMessage(), exception.getMessage());
+      assertEquals("ERR_STATE_SAVE", exception.getErrorDetails().get(
+          DaprErrorDetails.ErrorDetailType.ERROR_INFO, "reason", TypeRef.STRING));
+      assertArrayEquals(expected.getPayload(), exception.getPayload());
+      assertEquals(expected.getHttpStatusCode(), exception.getHttpStatusCode());
+      assertEquals(ExecutionException.class, exception.getCause().getClass());
+      assertSame(aborted, exception.getCause().getCause());
+    }
+  }
+
+  @Test
+  public void stateErrorOtherThanEtagMismatchTest() {
+    failStateCalls(newStatusRuntimeException("INTERNAL", "failed saving state"));
+
+    for (Mono<Void> call : stateCallsWithEtag()) {
+      DaprException exception = assertThrows(DaprException.class, call::block);
+      assertEquals(DaprException.class, exception.getClass());
+      assertEquals("INTERNAL: failed saving state", exception.getMessage());
+    }
+  }
+
+  @Test
+  public void executeTransactionAbortedIsNoEtagMismatchTest() {
+    doAnswer((Answer<Void>) invocation -> {
+      StreamObserver<Empty> observer = invocation.getArgument(1);
+      observer.onError(newStatusRuntimeException("ABORTED", "aborted"));
+      return null;
+    }).when(daprStub).executeStateTransaction(any(DaprStateProtos.ExecuteStateTransactionRequest.class), any());
+
+    Mono<Void> call = client.executeStateTransaction(STATE_STORE_NAME, Collections.singletonList(
+        new TransactionalStateOperation<>(TransactionalStateOperation.OperationType.UPSERT,
+            new State<>("key1", "value", "etag"))));
+
+    assertEquals(DaprException.class, assertThrows(DaprException.class, call::block).getClass());
+  }
+
+  private void failStateCalls(StatusRuntimeException error) {
+    Answer<Void> answer = invocation -> {
+      StreamObserver<Empty> observer = invocation.getArgument(1);
+      observer.onError(error);
+      return null;
+    };
+    doAnswer(answer).when(daprStub).saveState(any(DaprStateProtos.SaveStateRequest.class), any());
+    doAnswer(answer).when(daprStub).deleteState(any(DaprStateProtos.DeleteStateRequest.class), any());
+  }
+
+  private List<Mono<Void>> stateCallsWithEtag() {
+    return Arrays.asList(
+        client.saveState(STATE_STORE_NAME, "key1", "etag", "value", null),
+        client.saveBulkState(STATE_STORE_NAME, Collections.singletonList(new State<>("key1", "value", "etag"))),
+        client.deleteState(STATE_STORE_NAME, "key1", "etag", null));
   }
 
   @Test
