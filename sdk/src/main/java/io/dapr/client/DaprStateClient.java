@@ -28,10 +28,12 @@ import io.dapr.client.domain.State;
 import io.dapr.client.domain.StateOptions;
 import io.dapr.client.domain.TransactionalStateOperation;
 import io.dapr.exceptions.DaprException;
+import io.dapr.exceptions.StateEtagMismatchException;
 import io.dapr.serializer.DaprObjectSerializer;
 import io.dapr.utils.TypeRef;
 import io.dapr.v1.CommonProtos;
 import io.dapr.v1.DaprStateProtos;
+import io.grpc.Status;
 import reactor.core.publisher.Mono;
 
 import java.io.IOException;
@@ -260,10 +262,27 @@ final class DaprStateClient {
 
       return Mono.deferContextual(
           context -> grpcCalls.<Empty>createMono(it -> grpcCalls.intercept(context).saveState(req, it))
-      ).then();
+      ).onErrorMap(DaprException.class, DaprStateClient::mapEtagMismatch).then();
     } catch (Exception ex) {
       return DaprException.wrapMono(ex);
     }
+  }
+
+  /**
+   * The runtime answers a save or a delete with ABORTED only when the ETag does not match.
+   */
+  private static DaprException mapEtagMismatch(DaprException exception) {
+    Status status = Status.fromThrowable(exception);
+    if (status.getCode() != Status.Code.ABORTED) {
+      return exception;
+    }
+
+    return new StateEtagMismatchException(
+        exception.getErrorCode(),
+        status.getDescription(),
+        exception.getCause(),
+        exception.getErrorDetails(),
+        exception.getPayload());
   }
 
   private <T> CommonProtos.StateItem.Builder buildStateRequest(State<T> state) throws IOException {
@@ -340,7 +359,7 @@ final class DaprStateClient {
 
       return Mono.deferContextual(
           context -> grpcCalls.<Empty>createMono(it -> grpcCalls.intercept(context).deleteState(req, it))
-      ).then();
+      ).onErrorMap(DaprException.class, DaprStateClient::mapEtagMismatch).then();
     } catch (Exception ex) {
       return DaprException.wrapMono(ex);
     }

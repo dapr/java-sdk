@@ -17,8 +17,7 @@ import io.dapr.client.DaprClient;
 import io.dapr.client.DaprClientBuilder;
 import io.dapr.client.domain.State;
 import io.dapr.client.domain.TransactionalStateOperation;
-import io.dapr.exceptions.DaprException;
-import io.grpc.Status;
+import io.dapr.exceptions.StateEtagMismatchException;
 import reactor.core.publisher.Mono;
 
 import java.util.ArrayList;
@@ -98,14 +97,9 @@ public class StateClient {
       // delete state API
       try {
         client.deleteState(STATE_STORE_NAME, FIRST_KEY_NAME, "100", null).block();
-      } catch (DaprException ex) {
-        if (ex.getErrorCode().equals(Status.Code.ABORTED.toString())) {
-          // Expected error due to etag mismatch.
-          System.out.println(String.format("Expected failure. %s", ex.getErrorCode()));
-        } else {
-          System.out.println("Unexpected exception.");
-          throw ex;
-        }
+      } catch (StateEtagMismatchException ex) {
+        // Expected error due to etag mismatch.
+        System.out.println(String.format("Expected failure. %s", ex.getErrorCode()));
       }
 
       System.out.println("Trying to delete again with correct etag.");
